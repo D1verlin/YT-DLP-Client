@@ -18,6 +18,7 @@ class BinaryManager {
     // Default locations inside userData/bin
     this._ytDlpDefault = join(this.binDir, this.os === 'win32' ? 'yt-dlp.exe' : 'yt-dlp')
     this._ffmpegDefault = join(this.binDir, this.os === 'win32' ? 'ffmpeg.exe' : 'ffmpeg')
+    this._galleryDlDefault = join(this.binDir, this.os === 'win32' ? 'gallery-dl.exe' : 'gallery-dl')
     this._cachedBinaryInfo = null
     this._pathCache = new Map()
 
@@ -75,6 +76,16 @@ class BinaryManager {
     return this._ffmpegDefault
   }
 
+  getGalleryDlPath() {
+    const custom = this.store?.getSetting('customGalleryDlPath')
+    if (custom && existsSync(custom)) return custom
+
+    const inPath = this._findInPath(this.os === 'win32' ? 'gallery-dl.exe' : 'gallery-dl')
+    if (inPath) return inPath
+
+    return this._galleryDlDefault
+  }
+
   getBinDir() {
     return this.binDir
   }
@@ -98,15 +109,24 @@ class BinaryManager {
     return false
   }
 
+  setCustomGalleryDl(filePath) {
+    if (filePath && existsSync(filePath)) {
+      this.store?.saveSettings({ customGalleryDlPath: filePath })
+      this.invalidateCache()
+      return true
+    }
+    return false
+  }
+
   // ─── Readiness check ────────────────────────────────────────────────────────
   areBinariesReady() {
-    const custom = this.store?.getSetting('customYtDlpPath')
-    if (custom && existsSync(custom)) return true
+    const ytdlpReady = Boolean(
+      (this.store?.getSetting('customYtDlpPath') && existsSync(this.store?.getSetting('customYtDlpPath'))) ||
+      this._findInPath(this.os === 'win32' ? 'yt-dlp.exe' : 'yt-dlp') ||
+      existsSync(this._ytDlpDefault)
+    )
 
-    const inPath = this._findInPath(this.os === 'win32' ? 'yt-dlp.exe' : 'yt-dlp')
-    if (inPath) return true
-
-    return existsSync(this._ytDlpDefault)
+    return ytdlpReady
   }
 
   // ─── Setup flow ─────────────────────────────────────────────────────────────
@@ -127,6 +147,23 @@ class BinaryManager {
       } else {
         onProgress({ stage: 'yt-dlp', percent: 5, message: 'Загрузка yt-dlp...' })
         await this._downloadYtDlp(onProgress)
+      }
+
+      // ── gallery-dl ──
+      onProgress({ stage: 'gallery-dl', percent: 0, message: 'Поиск gallery-dl в системе...' })
+
+      const galleryDlPath = this.getGalleryDlPath()
+      const galleryDlFound = galleryDlPath && existsSync(galleryDlPath)
+
+      if (galleryDlFound) {
+        onProgress({
+          stage: 'gallery-dl',
+          percent: 100,
+          message: `✓ gallery-dl готов: ${galleryDlPath}`
+        })
+      } else {
+        onProgress({ stage: 'gallery-dl', percent: 5, message: 'Загрузка gallery-dl...' })
+        await this._downloadGalleryDl(onProgress)
       }
 
       // ── ffmpeg ──
@@ -151,6 +188,19 @@ class BinaryManager {
       return { success: true }
     } catch (error) {
       return { success: false, error: error.message }
+    }
+  }
+
+  async downloadGalleryDl(onProgress) {
+    try {
+      if (typeof onProgress === 'function') {
+        onProgress({ stage: 'gallery-dl', percent: 5, message: 'Загрузка gallery-dl...' })
+      }
+      await this._downloadGalleryDl(onProgress || (() => {}))
+      this.invalidateCache()
+      return { success: true, message: 'gallery-dl успешно установлен' }
+    } catch (err) {
+      return { success: false, error: err.message }
     }
   }
 
@@ -268,6 +318,99 @@ class BinaryManager {
     throw new Error(
       `Не удалось загрузить yt-dlp ни с одного зеркала: ${lastError?.message || 'Ошибка соединения'}. ` +
       `Вы можете указать путь к yt-dlp.exe вручную кнопкой «Обзор».`
+    )
+  }
+
+  // ─── gallery-dl Asset Resolution & Download ─────────────────────────────────
+  _getGalleryDlAssetName() {
+    return this.os === 'win32' ? 'gallery-dl.exe' : 'gallery-dl.bin'
+  }
+
+  _getGalleryDlDownloadCandidates(assetName) {
+    const rawGhUrl = `https://github.com/mikf/gallery-dl/releases/latest/download/${assetName}`
+    return [
+      { name: 'GitHub Release CDN', url: rawGhUrl },
+      { name: 'GHFast Mirror', url: `https://ghfast.top/${rawGhUrl}` },
+      { name: 'GHProxy Mirror', url: `https://mirror.ghproxy.com/${rawGhUrl}` },
+      { name: 'GH-Proxy Direct', url: `https://gh-proxy.com/${rawGhUrl}` }
+    ]
+  }
+
+  async _downloadGalleryDl(onProgress) {
+    const assetName = this._getGalleryDlAssetName()
+    const candidates = this._getGalleryDlDownloadCandidates(assetName)
+
+    let lastError = null
+
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i]
+      const mirrorIndex = i + 1
+      const totalMirrors = candidates.length
+
+      onProgress({
+        stage: 'gallery-dl',
+        percent: 8,
+        message: `Подключение к источнику ${mirrorIndex}/${totalMirrors} (${candidate.name})...`
+      })
+
+      try {
+        await this._downloadFileWithRedirects(
+          candidate.url,
+          this._galleryDlDefault,
+          ({ percent, downloadedMB, totalMB, speedMBs }) => {
+            const sizeInfo = totalMB ? ` (${downloadedMB} / ${totalMB} МБ • ${speedMBs} МБ/с)` : ` (${downloadedMB} МБ)`
+            onProgress({
+              stage: 'gallery-dl',
+              percent,
+              message: `Загрузка gallery-dl... ${percent}%${sizeInfo}`
+            })
+          }
+        )
+
+        onProgress({
+          stage: 'gallery-dl',
+          percent: 100,
+          message: '✓ gallery-dl успешно загружен и проверен'
+        })
+        return
+      } catch (err) {
+        lastError = err
+        console.warn(`Mirror ${candidate.name} failed: ${err.message}`)
+        if (i < candidates.length - 1) {
+          onProgress({
+            stage: 'gallery-dl',
+            percent: 10,
+            message: `Сбой источника «${candidate.name}», переключение на резервное зеркало...`
+          })
+        }
+      }
+    }
+
+    // Try GitHub API
+    try {
+      onProgress({ stage: 'gallery-dl', percent: 15, message: 'Проверка GitHub API...' })
+      const releaseInfo = await this._fetchJson('https://api.github.com/repos/mikf/gallery-dl/releases/latest')
+      const asset = releaseInfo?.assets?.find((a) => a.name === assetName)
+      if (asset?.browser_download_url) {
+        await this._downloadFileWithRedirects(
+          asset.browser_download_url,
+          this._galleryDlDefault,
+          ({ percent, downloadedMB, totalMB, speedMBs }) => {
+            const sizeInfo = totalMB ? ` (${downloadedMB} / ${totalMB} МБ • ${speedMBs} МБ/с)` : ` (${downloadedMB} МБ)`
+            onProgress({
+              stage: 'gallery-dl',
+              percent,
+              message: `Загрузка gallery-dl... ${percent}%${sizeInfo}`
+            })
+          }
+        )
+        return
+      }
+    } catch {}
+
+    throw new Error(
+      `Не удалось загрузить gallery-dl ни с одного зеркала: ${lastError?.message || 'Ошибка соединения'}. ` +
+      `Вы можете указать путь к gallery-dl вручную кнопкой «Обзор».`
     )
   }
 
@@ -644,12 +787,15 @@ class BinaryManager {
     }
 
     const ytdlpPath = this.getYtDlpPath()
+    const galleryDlPath = this.getGalleryDlPath()
     const ffmpegPath = this.getFfmpegPath()
 
     const ytdlpExists = Boolean(ytdlpPath && existsSync(ytdlpPath))
+    const galleryDlExists = Boolean(galleryDlPath && existsSync(galleryDlPath))
     const ffmpegExists = Boolean(ffmpegPath && existsSync(ffmpegPath))
 
     let ytdlpVersion = null
+    let galleryDlVersion = null
     let ffmpegVersion = null
 
     const probes = []
@@ -659,6 +805,16 @@ class BinaryManager {
         execAsync(`"${ytdlpPath}" --version`, { timeout: 4000, windowsHide: true })
           .then(({ stdout }) => {
             ytdlpVersion = stdout.trim()
+          })
+          .catch(() => {})
+      )
+    }
+
+    if (galleryDlExists) {
+      probes.push(
+        execAsync(`"${galleryDlPath}" --version`, { timeout: 4000, windowsHide: true })
+          .then(({ stdout }) => {
+            galleryDlVersion = stdout.trim()
           })
           .catch(() => {})
       )
@@ -679,10 +835,35 @@ class BinaryManager {
 
     this._cachedBinaryInfo = {
       ytdlp: { path: ytdlpPath, exists: ytdlpExists, installed: ytdlpExists, version: ytdlpVersion },
+      gallerydl: { path: galleryDlPath, exists: galleryDlExists, installed: galleryDlExists, version: galleryDlVersion },
       ffmpeg: { path: ffmpegPath, exists: ffmpegExists, installed: ffmpegExists, version: ffmpegVersion }
     }
 
     return this._cachedBinaryInfo
+  }
+
+  async updateGalleryDl(onProgress) {
+    const galleryDlPath = this.getGalleryDlPath()
+    if (galleryDlPath && existsSync(galleryDlPath)) {
+      try {
+        const { stdout } = await execAsync(`"${galleryDlPath}" --update`, { timeout: 45000, windowsHide: true })
+        this.invalidateCache()
+        return { success: true, message: stdout.trim() }
+      } catch (err) {
+        // Fallback: If gallery-dl --update fails, re-download the latest binary directly
+        try {
+          if (typeof onProgress === 'function') {
+            onProgress({ stage: 'gallery-dl', percent: 10, message: 'Обновление через прямое скачивание...' })
+          }
+          await this._downloadGalleryDl(onProgress || (() => {}))
+          this.invalidateCache()
+          return { success: true, message: 'gallery-dl успешно обновлен до последней версии' }
+        } catch (downloadErr) {
+          return { success: false, error: `${err.message} (${downloadErr.message})` }
+        }
+      }
+    }
+    return { success: false, error: 'gallery-dl не найден на диске' }
   }
 
   async updateYtDlp(onProgress) {

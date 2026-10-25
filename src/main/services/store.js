@@ -29,6 +29,19 @@ class AppStore {
       extraArgs: '',
       customYtDlpPath: '',
       customFfmpegPath: '',
+      customGalleryDlPath: '',
+      preferredEngine: 'auto',
+      videoFolderStructure: 'flat',
+      galleryFolderPreset: 'service_author',
+      galleryDirTemplate: '{category}/{author}',
+      galleryFileTemplate: '{filename}.{extension}',
+      galleryUseArchive: true,
+      galleryUgoiraFormat: 'mp4',
+      galleryWriteMetadata: false,
+      galleryWriteTags: false,
+      galleryWriteDescription: false,
+      galleryZipArchive: false,
+      galleryExtraArgs: '',
       firstRun: true
     }
 
@@ -58,10 +71,7 @@ class AppStore {
   }
 
   resetSettings() {
-    this.store.clear()
-    Object.entries(this.defaults).forEach(([key, value]) => {
-      this.store.set(key, value)
-    })
+    this.store.set(this.defaults)
     return this.getSettings()
   }
 

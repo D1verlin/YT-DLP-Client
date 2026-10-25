@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import {
   Link as LinkIcon,
   Clipboard,
@@ -12,7 +12,8 @@ import {
   Music,
   Film,
   Disc,
-  FileText
+  FileText,
+  Image
 } from 'lucide-react'
 import FluidWaveform from '../components/FluidWaveform'
 import ConfigCard from '../components/ConfigCard'
@@ -20,7 +21,7 @@ import CustomSelect from '../components/CustomSelect'
 import useStore from '../store/useStore'
 import { t } from '../utils/i18n'
 
-const SUPPORTED_SITES = ['YouTube', 'Rutube', 'VK Video', 'TikTok', 'Twitch', 'SoundCloud', 'Vimeo']
+const SUPPORTED_SITES = ['YouTube', 'Reddit', 'Pixiv', 'Rutube', 'VK Video', 'Danbooru', 'TikTok', 'Twitter / X', 'Patreon', 'Twitch', 'Wallhaven']
 
 function extractUrlsFromText(text) {
   if (!text) return []
@@ -86,17 +87,19 @@ export default function AddPage({ onNav }) {
 
   // Mode: 'single' | 'batch'
   const [mode, setMode] = useState('single')
+  const [engine, setEngine] = useState('auto') // 'auto' | 'yt-dlp' | 'gallery-dl'
 
   // Single mode states
   const [url, setUrl] = useState('')
   const [analyzing, setAnalyzing] = useState(false)
   const [info, setInfo] = useState(null)
   const [analyzeErr, setAnalyzeErr] = useState(null)
+  const cancelledRef = useRef(false)
 
   // Batch mode states
   const [batchText, setBatchText] = useState('')
   const [batchSubmitting, setBatchSubmitting] = useState(false)
-  const [batchFormat, setBatchFormat] = useState('video')
+  const [batchFormat, setBatchFormat] = useState('auto')
   const [batchQuality, setBatchQuality] = useState('best')
   const [batchVideoCodec, setBatchVideoCodec] = useState('default')
   const [batchAudioBitrate, setBatchAudioBitrate] = useState('320k')
@@ -104,6 +107,46 @@ export default function AddPage({ onNav }) {
   const [batchAllowPlaylists, setBatchAllowPlaylists] = useState(false)
 
   const validUrls = useMemo(() => extractUrlsFromText(batchText), [batchText])
+
+  const batchUrlStats = useMemo(() => {
+    let videos = 0
+    let galleries = 0
+    for (const u of validUrls) {
+      const lower = u.toLowerCase()
+      const isGdl =
+        lower.includes('reddit.com') ||
+        lower.includes('pixiv.net') ||
+        lower.includes('fanbox.cc') ||
+        lower.includes('danbooru') ||
+        lower.includes('gelbooru') ||
+        lower.includes('rule34') ||
+        lower.includes('e621') ||
+        lower.includes('sankaku') ||
+        lower.includes('wallhaven') ||
+        lower.includes('artstation') ||
+        lower.includes('deviantart') ||
+        lower.includes('mangadex') ||
+        lower.includes('webtoons') ||
+        lower.includes('kemono') ||
+        lower.includes('coomer') ||
+        lower.includes('patreon') ||
+        lower.includes('fantia') ||
+        lower.includes('booth.pm') ||
+        lower.includes('furaffinity') ||
+        lower.includes('imgur.com') ||
+        lower.includes('pinterest') ||
+        lower.includes('pin.it') ||
+        lower.includes('4chan') ||
+        lower.includes('2ch.hk') ||
+        lower.includes('/photo/')
+      if (isGdl) {
+        galleries++
+      } else {
+        videos++
+      }
+    }
+    return { videos, galleries, total: validUrls.length }
+  }, [validUrls])
 
   useEffect(() => {
     if (pendingUrl) {
@@ -119,20 +162,29 @@ export default function AddPage({ onNav }) {
   const analyze = async (targetUrl) => {
     const query = (targetUrl || url).trim()
     if (!query || analyzing) return
+    cancelledRef.current = false
     setAnalyzing(true)
     setAnalyzeErr(null)
 
+    console.log('[Frontend] Starting URL analysis for:', query, '| Preferred engine:', engine)
+
     try {
-      const res = await window.api.analyzeUrl(query)
+      const res = await window.api.analyzeUrl(query, engine)
+      if (cancelledRef.current) return
       setAnalyzing(false)
+
+      console.log('[Frontend] Analysis result received:', res)
 
       if (res.success) {
         setInfo({ ...res.data, url: query })
       } else {
+        console.error('[Frontend] Analysis failed:', res.error)
         setAnalyzeErr(res.error || t('errorParse', language))
       }
     } catch (err) {
+      if (cancelledRef.current) return
       setAnalyzing(false)
+      console.error('[Frontend] Analysis exception:', err)
       setAnalyzeErr(err.message || t('errorParse', language))
     }
   }
@@ -155,6 +207,7 @@ export default function AddPage({ onNav }) {
   }
 
   const handleCancel = () => {
+    cancelledRef.current = true
     setAnalyzing(false)
     setInfo(null)
     setAnalyzeErr(null)
@@ -162,10 +215,16 @@ export default function AddPage({ onNav }) {
 
   const handleAdd = async (config) => {
     const res = await window.api.startDownload({
+      engine: info.engine || config.engine || 'yt-dlp',
       url: info.url,
       title: info.title,
+      uploader: info.uploader || info.channel || '',
+      channel: info.channel || info.uploader || '',
+      category: info.category || '',
+      subcategory: info.subcategory || '',
       thumbnail: info.thumbnail,
       duration: info.duration,
+      galleryCount: info.galleryCount,
       config,
       entries: config.entries || info.entries || []
     })
@@ -196,23 +255,69 @@ export default function AddPage({ onNav }) {
     if (validUrls.length === 0 || batchSubmitting) return
     setBatchSubmitting(true)
 
-    const config = {
-      format: batchFormat,
-      quality: batchQuality,
-      videoCodec: batchFormat === 'video' ? batchVideoCodec : undefined,
-      audioBitrate: batchFormat === 'audio' ? batchAudioBitrate : undefined,
-      subtitles: batchSubtitles !== 'none' ? batchSubtitles : undefined,
-      allowPlaylists: batchAllowPlaylists,
-      isPlaylist: false
-    }
+    const items = validUrls.map((targetUrl) => {
+      const lower = targetUrl.toLowerCase()
+      const isKnownGallery =
+        lower.includes('reddit.com') ||
+        lower.includes('pixiv.net') ||
+        lower.includes('fanbox.cc') ||
+        lower.includes('danbooru') ||
+        lower.includes('gelbooru') ||
+        lower.includes('rule34') ||
+        lower.includes('e621') ||
+        lower.includes('sankaku') ||
+        lower.includes('wallhaven') ||
+        lower.includes('artstation') ||
+        lower.includes('deviantart') ||
+        lower.includes('mangadex') ||
+        lower.includes('webtoons') ||
+        lower.includes('kemono') ||
+        lower.includes('coomer') ||
+        lower.includes('patreon') ||
+        lower.includes('fantia') ||
+        lower.includes('booth.pm') ||
+        lower.includes('furaffinity') ||
+        lower.includes('imgur.com') ||
+        lower.includes('pinterest') ||
+        lower.includes('pin.it') ||
+        lower.includes('4chan') ||
+        lower.includes('2ch.hk') ||
+        lower.includes('/photo/')
 
-    const items = validUrls.map((targetUrl) => ({
-      url: targetUrl,
-      title: targetUrl,
-      thumbnail: null,
-      duration: null,
-      config
-    }))
+      let itemEngine
+      let itemFormat
+      if (batchFormat === 'auto') {
+        itemEngine = isKnownGallery ? 'gallery-dl' : 'yt-dlp'
+        itemFormat = isKnownGallery ? 'gallery' : 'video'
+      } else if (batchFormat === 'gallery') {
+        itemEngine = 'gallery-dl'
+        itemFormat = 'gallery'
+      } else if (batchFormat === 'audio') {
+        itemEngine = 'yt-dlp'
+        itemFormat = 'audio'
+      } else {
+        itemEngine = 'yt-dlp'
+        itemFormat = 'video'
+      }
+
+      return {
+        engine: itemEngine,
+        url: targetUrl,
+        title: targetUrl,
+        thumbnail: null,
+        duration: null,
+        config: {
+          engine: itemEngine,
+          format: itemFormat,
+          quality: itemFormat === 'video' ? batchQuality : undefined,
+          videoCodec: itemFormat === 'video' ? batchVideoCodec : undefined,
+          audioBitrate: itemFormat === 'audio' ? batchAudioBitrate : undefined,
+          subtitles: itemFormat === 'video' && batchSubtitles !== 'none' ? batchSubtitles : undefined,
+          allowPlaylists: batchAllowPlaylists,
+          isPlaylist: false
+        }
+      }
+    })
 
     try {
       if (window.api.startBatchDownload) {
@@ -235,8 +340,10 @@ export default function AddPage({ onNav }) {
 
   // Select options for batch settings
   const formatOptions = [
+    { value: 'auto', label: t('formatAuto', language) },
     { value: 'video', label: t('formatVideo', language) },
-    { value: 'audio', label: t('formatAudio', language) }
+    { value: 'audio', label: t('formatAudio', language) },
+    { value: 'gallery', label: t('formatGallery', language) }
   ]
 
   const qualityOptions = [
@@ -269,7 +376,7 @@ export default function AddPage({ onNav }) {
   ]
 
   return (
-    <div className="add-page-container">
+    <div className={`add-page-container ${info ? 'has-config' : ''}`}>
 
       {/* ── STAGE 1 & 2: SEARCH & ANALYZING (STABLE ZERO-JUMP LAYOUT) ── */}
       {!info && (
@@ -286,6 +393,39 @@ export default function AddPage({ onNav }) {
           <p className="add-hero-subtitle">
             {mode === 'batch' ? t('batchHeroSub', language) : t('addHeroSub', language)}
           </p>
+
+          {/* Engine Selector Pill (Auto / yt-dlp / gallery-dl) */}
+          <div className="engine-toggle-wrap">
+            <div className="engine-toggle">
+              <button
+                type="button"
+                className={`engine-toggle-btn ${engine === 'auto' ? 'active' : ''}`}
+                onClick={() => setEngine('auto')}
+                title="Автоматический выбор движка с каскадным переключением"
+              >
+                <Sparkles size={13} />
+                <span>{t('engineAuto', language)}</span>
+              </button>
+              <button
+                type="button"
+                className={`engine-toggle-btn ${engine === 'yt-dlp' ? 'active' : ''}`}
+                onClick={() => setEngine('yt-dlp')}
+                title="Принудительно yt-dlp (Видео / Аудио)"
+              >
+                <Video size={13} />
+                <span>{t('engineYtdlp', language)}</span>
+              </button>
+              <button
+                type="button"
+                className={`engine-toggle-btn ${engine === 'gallery-dl' ? 'active' : ''}`}
+                onClick={() => setEngine('gallery-dl')}
+                title="Принудительно gallery-dl (Галереи / Арты / Манга)"
+              >
+                <Image size={13} />
+                <span>{t('engineGalleryDl', language)}</span>
+              </button>
+            </div>
+          </div>
 
           {/* Mode Switcher Toggle with Sliding Pill */}
           <div className="add-mode-toggle-wrap">
@@ -408,6 +548,11 @@ export default function AddPage({ onNav }) {
                     <div className="batch-counter-wrap">
                       <span className={`batch-counter-badge ${validUrls.length > 0 ? 'has-links' : ''}`}>
                         {formatBatchCount(validUrls.length, language)}
+                        {validUrls.length > 0 && batchFormat === 'auto' && batchUrlStats.galleries > 0 && batchUrlStats.videos > 0 && (
+                          <span style={{ opacity: 0.85, marginLeft: 6, fontWeight: 500 }}>
+                            ({batchUrlStats.videos} {language === 'ru' ? 'видео' : 'video'}, {batchUrlStats.galleries} {language === 'ru' ? 'галерей' : 'galleries'})
+                          </span>
+                        )}
                       </span>
                     </div>
                     <div className="batch-actions-group">
@@ -459,11 +604,11 @@ export default function AddPage({ onNav }) {
                           value={batchFormat}
                           onChange={setBatchFormat}
                           options={formatOptions}
-                          icon={batchFormat === 'video' ? Video : Music}
+                          icon={batchFormat === 'auto' ? Sparkles : batchFormat === 'video' ? Video : batchFormat === 'audio' ? Music : Image}
                         />
                       </div>
 
-                      {batchFormat === 'video' && (
+                      {(batchFormat === 'auto' || batchFormat === 'video') && (
                         <div className="batch-select-col">
                           <label className="batch-field-label">{t('fieldQuality', language)}</label>
                           <CustomSelect
@@ -474,7 +619,7 @@ export default function AddPage({ onNav }) {
                         </div>
                       )}
 
-                      {batchFormat === 'video' && (
+                      {(batchFormat === 'auto' || batchFormat === 'video') && (
                         <div className="batch-select-col">
                           <label className="batch-field-label">{t('fieldVideoCodec', language)}</label>
                           <CustomSelect
@@ -498,7 +643,7 @@ export default function AddPage({ onNav }) {
                         </div>
                       )}
 
-                      {batchFormat === 'video' && (
+                      {(batchFormat === 'auto' || batchFormat === 'video') && (
                         <div className="batch-select-col">
                           <label className="batch-field-label">{t('fieldSubtitles', language)}</label>
                           <CustomSelect

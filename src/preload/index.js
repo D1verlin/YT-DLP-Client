@@ -6,10 +6,13 @@ const api = {
   checkBinaries: () => ipcRenderer.invoke('binaries:check'),
   getBinaryInfo: (forceRefresh) => ipcRenderer.invoke('binaries:info', forceRefresh),
   updateYtDlp: () => ipcRenderer.invoke('binaries:update'),
+  updateGalleryDl: () => ipcRenderer.invoke('binaries:updateGalleryDl'),
   downloadBinaries: () => ipcRenderer.invoke('binaries:download'),
   downloadFfmpeg: () => ipcRenderer.invoke('binaries:downloadFfmpeg'),
+  downloadGalleryDl: () => ipcRenderer.invoke('binaries:downloadGalleryDl'),
   setCustomYtDlp: (filePath) => ipcRenderer.invoke('binaries:setCustomYtDlp', filePath),
   setCustomFfmpeg: (filePath) => ipcRenderer.invoke('binaries:setCustomFfmpeg', filePath),
+  setCustomGalleryDl: (filePath) => ipcRenderer.invoke('binaries:setCustomGalleryDl', filePath),
   completeSetup: () => ipcRenderer.invoke('setup:complete'),
   isFirstRun: () => ipcRenderer.invoke('setup:isFirstRun'),
   resetFirstRun: () => ipcRenderer.invoke('setup:reset'),
@@ -22,7 +25,7 @@ const api = {
   },
 
   // URL Analysis
-  analyzeUrl: (url) => ipcRenderer.invoke('url:analyze', url),
+  analyzeUrl: (url, forcedEngine) => ipcRenderer.invoke('url:analyze', url, forcedEngine),
 
   // Downloads
   startDownload: (options) => ipcRenderer.invoke('download:start', options),
@@ -89,6 +92,14 @@ const api = {
 
   // Supported Sites
   getSupportedSites: () => ipcRenderer.invoke('sites:getList'),
+  getGalleryDlSites: () => ipcRenderer.invoke('sites:getGalleryDlList'),
+
+  // Account Management & Auth
+  getAccounts: () => ipcRenderer.invoke('accounts:list'),
+  loginAccountBrowser: (serviceId) => ipcRenderer.invoke('accounts:loginBrowser', serviceId),
+  loginAccountOAuth: (serviceId) => ipcRenderer.invoke('accounts:loginOAuth', serviceId),
+  saveAccountCredentials: (serviceId, creds) => ipcRenderer.invoke('accounts:saveCredentials', serviceId, creds),
+  logoutAccount: (serviceId) => ipcRenderer.invoke('accounts:logout', serviceId),
 
   // Plugin Manager
   listPlugins: () => ipcRenderer.invoke('plugins:list'),
@@ -96,7 +107,14 @@ const api = {
   addPlugin: (sourcePath) => ipcRenderer.invoke('plugins:add', sourcePath),
   removePlugin: (name) => ipcRenderer.invoke('plugins:remove', name),
   openPluginsDir: () => ipcRenderer.invoke('plugins:openDir'),
-  selectPluginFile: (type) => ipcRenderer.invoke('plugins:selectFile', type)
+  selectPluginFile: (type) => ipcRenderer.invoke('plugins:selectFile', type),
+
+  // Application Logging
+  onAppLog: (callback) => {
+    const listener = (_, data) => callback(data)
+    ipcRenderer.on('app:log', listener)
+    return () => ipcRenderer.removeListener('app:log', listener)
+  }
 }
 
 if (process.contextIsolated) {

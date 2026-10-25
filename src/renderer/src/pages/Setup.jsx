@@ -132,6 +132,21 @@ export default function SetupPage({ onComplete }) {
     }
   }
 
+  const handleSelectGalleryDlFile = async () => {
+    try {
+      const file = await window.api.selectFile?.([
+        { name: 'gallery-dl Executable', extensions: ['exe', 'bin', ''] },
+        { name: 'All Files', extensions: ['*'] }
+      ])
+      if (file) {
+        await window.api.setCustomGalleryDl?.(file)
+        await loadBinaryInfo(true)
+      }
+    } catch (e) {
+      console.error('Failed to select gallery-dl file:', e)
+    }
+  }
+
   const handleComplete = async () => {
     try {
       await window.api.saveSettings?.(settings)
@@ -144,6 +159,7 @@ export default function SetupPage({ onComplete }) {
 
   const ytdlpReady = !!(binaryInfo?.ytdlp?.installed || binaryInfo?.ytdlp?.exists)
   const ffmpegReady = !!(binaryInfo?.ffmpeg?.installed || binaryInfo?.ffmpeg?.exists)
+  const gallerydlReady = !!(binaryInfo?.gallerydl?.installed || binaryInfo?.gallerydl?.exists)
 
   const stepsLabels = [
     t('setupStepLanguage', language),
@@ -341,6 +357,35 @@ export default function SetupPage({ onComplete }) {
                     type="button"
                     className="setup-btn-row-action"
                     onClick={handleSelectFfmpegFile}
+                    title={t('setupBtnBrowseManual', language)}
+                  >
+                    {t('btnBrowse', language)}
+                  </button>
+                </div>
+              </div>
+
+              {/* gallery-dl */}
+              <div className="setup-binary-row">
+                <div className="setup-bin-col-info">
+                  <span className="setup-bin-title">gallery-dl</span>
+                  <span className="setup-bin-desc">{t('setupGalleryDlDesc', language)}</span>
+                </div>
+                <div className="setup-bin-col-actions">
+                  <div className="setup-bin-col-status">
+                    {gallerydlReady ? (
+                      <span className="setup-badge-clean success">
+                        {binaryInfo?.gallerydl?.version ? `v${binaryInfo.gallerydl.version}` : 'Installed'}
+                      </span>
+                    ) : (
+                      <span className="setup-badge-clean muted">
+                        Optional
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="setup-btn-row-action"
+                    onClick={handleSelectGalleryDlFile}
                     title={t('setupBtnBrowseManual', language)}
                   >
                     {t('btnBrowse', language)}

@@ -12,15 +12,20 @@ import {
   parseMergeDestination,
   isFragmentPath
 } from '../utils/progressParser'
+import { parseGalleryLine } from '../utils/galleryProgressParser'
+import { detectEngine } from '../utils/engineRouter'
+import { fetchRedditDirect } from '../utils/redditDirect'
 
 function generateId() {
   return Math.random().toString(36).substr(2, 9) + Date.now().toString(36)
 }
 
 class TaskQueue {
-  constructor(binaryManager, store) {
+  constructor(binaryManager, store, galleryConfigManager, accountManager) {
     this.binaryManager = binaryManager
     this.store = store
+    this.galleryConfigManager = galleryConfigManager
+    this.accountManager = accountManager
     this.tasks = new Map()
     this.processes = new Map()
     this.progressCallback = null
@@ -51,13 +56,27 @@ class TaskQueue {
 
   addTask(options) {
     const id = generateId()
+    let engine = options.engine || options.config?.engine || 'auto'
+    if ((engine === 'auto' || !engine) && options.url) {
+      const route = detectEngine(options.url, 'auto')
+      engine = (route === 'gallery-dl' || route === 'cascade-gallery-first') ? 'gallery-dl' : 'yt-dlp'
+    }
+
     const task = {
       id,
+      engine,
       url: options.url,
       title: options.title,
+      uploader: options.uploader || options.channel || '',
+      channel: options.channel || options.uploader || '',
+      category: options.category || '',
+      subcategory: options.subcategory || '',
       thumbnail: options.thumbnail,
       duration: options.duration,
-      config: options.config,
+      config: {
+        ...(options.config || {}),
+        engine
+      },
       entries: Array.isArray(options.entries)
         ? options.entries
         : (Array.isArray(options.config?.entries) ? options.config.entries : []),
@@ -71,6 +90,9 @@ class TaskQueue {
       playlistCurrent: null,
       playlistTotal: null,
       playlistTitle: null,
+      galleryDownloaded: 0,
+      gallerySkipped: 0,
+      galleryTotal: options.galleryCount || options.config?.galleryCount || (Array.isArray(options.entries) && options.entries.length > 0 ? options.entries.length : null) || null,
       errorMessage: null,
       errorLog: [],
       createdAt: new Date().toISOString()
@@ -103,6 +125,15 @@ class TaskQueue {
   }
 
   _startDownload(task) {
+    if (!task.engine || task.engine === 'auto') {
+      const route = detectEngine(task.url, 'auto')
+      task.engine = (route === 'gallery-dl' || route === 'cascade-gallery-first') ? 'gallery-dl' : 'yt-dlp'
+    }
+
+    if (task.engine === 'gallery-dl') {
+      return this._startGalleryDownload(task)
+    }
+
     task.status = 'downloading'
     this._saveTasks()
     this._notifyTaskUpdate({ ...task })
@@ -255,6 +286,7 @@ class TaskQueue {
             task.status = 'completed'
             task.streamLabel = ''
             task.filePath = alreadyPath
+            task.earlyComplete = true
             this._saveTasks()
             this._notifyTaskUpdate({ ...task })
             this._processQueue()
@@ -337,7 +369,7 @@ class TaskQueue {
 
     proc.on('close', (code) => {
       this.processes.delete(task.id)
-      if (task.status === 'cancelled') {
+      if (task.status === 'cancelled' || task.earlyComplete) {
         this._saveTasks()
         this._notifyTaskUpdate({ ...task })
         this._processQueue()
@@ -387,10 +419,315 @@ class TaskQueue {
           console.error('Notification/Sound error:', e)
         }
       } else {
+        // Dual-Engine Fallback: If yt-dlp failed because of Unsupported URL or No video formats, try gallery-dl
+        const fullErr = (task.errorLog || []).join(' ')
+        if (
+          !task._triedFallback &&
+          task.engine === 'yt-dlp' &&
+          (fullErr.includes('Unsupported URL') ||
+            fullErr.includes('No video formats found') ||
+            fullErr.includes('not a supported') ||
+            fullErr.includes('is not a valid URL') ||
+            fullErr.includes('gallery'))
+        ) {
+          console.log(`[TaskQueue:Fallback] yt-dlp unsupported for ${task.url}. Cascading to gallery-dl...`)
+          task._triedFallback = true
+          task.engine = 'gallery-dl'
+          task.status = 'pending'
+          task.errorLog = []
+          task.errorMessage = null
+          this._saveTasks()
+          this._notifyTaskUpdate({ ...task })
+          this._processQueue()
+          return
+        }
+
         task.status = 'error'
         if (!task.errorMessage && task.errorLog && task.errorLog.length > 0) {
           const errLine = task.errorLog.find((l) => l.startsWith('ERROR:')) || task.errorLog[task.errorLog.length - 1]
           task.errorMessage = (errLine || 'Ошибка загрузки').replace(/^ERROR:\s*/, '')
+        }
+      }
+      this._saveTasks()
+      this._notifyTaskUpdate({ ...task })
+      this._processQueue()
+    })
+  }
+
+  async _startGalleryDownload(task) {
+    task.status = 'downloading'
+    this._saveTasks()
+    this._notifyTaskUpdate({ ...task })
+
+    // If Reddit post with empty entries (e.g. from batch download), pre-resolve with native Reddit extractor
+    if (
+      task.url &&
+      task.url.includes('reddit.com') &&
+      task.url.includes('/comments/') &&
+      (!Array.isArray(task.entries) || task.entries.length === 0)
+    ) {
+      try {
+        const directRes = await fetchRedditDirect(task.url, this.accountManager)
+        if (directRes.success && directRes.data) {
+          task.title = directRes.data.title || task.title
+          task.uploader = directRes.data.uploader || task.uploader
+          task.channel = directRes.data.uploader || task.channel
+          task.category = directRes.data.category || 'reddit'
+          task.subcategory = directRes.data.subcategory || task.subcategory
+          task.thumbnail = directRes.data.thumbnail || task.thumbnail
+          task.entries = directRes.data.entries || []
+          task.galleryTotal = directRes.data.galleryCount || task.entries.length
+          this._notifyTaskUpdate({ ...task })
+        }
+      } catch (e) {
+        console.warn('[TaskQueue] Batch Reddit extraction error:', e.message)
+      }
+    }
+
+    const settings = this.store.getSettings()
+    const galleryDlPath = this.binaryManager.getGalleryDlPath()
+    const taskConfigPath = join(electronApp.getPath('userData'), `gdl-${task.id}.json`)
+
+    const configOverrides = {
+      ...(task.config || {}),
+      uploader: task.uploader,
+      author: task.uploader || task.channel,
+      channel: task.channel || task.uploader,
+      category: task.category,
+      subcategory: task.subcategory,
+      title: task.title,
+      customConfPath: taskConfigPath
+    }
+
+    const configPath = this.galleryConfigManager
+      ? this.galleryConfigManager.generateConfig(configOverrides)
+      : null
+
+    const args = []
+    if (configPath) {
+      args.push('--config', configPath)
+    }
+
+    const config = task.config || {}
+    if (config.range) {
+      args.push('--range', String(config.range))
+    }
+    if (config.chapterRange) {
+      args.push('--chapter-range', String(config.chapterRange))
+    }
+    if (config.filter) {
+      args.push('--filter', String(config.filter))
+    }
+    if (settings.galleryExtraArgs && settings.galleryExtraArgs.trim()) {
+      const extraParts = settings.galleryExtraArgs.trim().match(/(?:[^\s"]+|"[^"]*")+/g) || []
+      for (const part of extraParts) {
+        const clean = part.replace(/^"|"$/g, '')
+        if (clean) args.push(clean)
+      }
+    }
+
+    // If Reddit comments URL with resolved entries, pass direct media URLs instead of the blocked HTML URL
+    if (
+      task.url &&
+      task.url.includes('reddit.com') &&
+      Array.isArray(task.entries) &&
+      task.entries.length > 0
+    ) {
+      const directUrls = task.entries.map((e) => e.url).filter((u) => u && u.startsWith('http'))
+      if (directUrls.length > 0) {
+        console.log(`[TaskQueue:gallery-dl] Passing ${directUrls.length} direct Reddit media URLs to gallery-dl`)
+        args.push(...directUrls)
+      } else {
+        args.push(task.url)
+      }
+    } else {
+      args.push(task.url)
+    }
+
+    let proc
+    try {
+      proc = spawn(galleryDlPath, args, {
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: 'utf-8',
+          LC_ALL: 'C.UTF-8',
+          LANG: 'C.UTF-8'
+        },
+        windowsHide: true
+      })
+      proc.stdout.setEncoding('utf8')
+      proc.stderr.setEncoding('utf8')
+    } catch (err) {
+      task.status = 'error'
+      task.errorMessage = err.message
+      this._saveTasks()
+      this._notifyTaskUpdate({ ...task })
+      this._processQueue()
+      return
+    }
+
+    this.processes.set(task.id, proc)
+
+    let buffer = ''
+    task.galleryDownloaded = task.galleryDownloaded || 0
+    task.gallerySkipped = task.gallerySkipped || 0
+    if (!Array.isArray(task.entries)) task.entries = []
+
+    proc.stdout.on('data', (data) => {
+      buffer += data.toString()
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+
+      for (const line of lines) {
+        const parsed = parseGalleryLine(line)
+        if (!parsed) continue
+
+        if (parsed.type === 'downloaded') {
+          task.galleryDownloaded++
+          task.filePath = parsed.filePath
+          const idx = task.galleryDownloaded - 1
+
+          if (Array.isArray(task.entries) && task.entries[idx]) {
+            task.entries[idx].filePath = parsed.filePath
+            task.entries[idx].title = parsed.filename || task.entries[idx].title
+            task.entries[idx].status = 'completed'
+            task.entries[idx].progress = 100
+          } else {
+            if (!Array.isArray(task.entries)) task.entries = []
+            task.entries.push({
+              index: task.entries.length + 1,
+              filePath: parsed.filePath,
+              title: parsed.filename,
+              status: 'completed',
+              progress: 100
+            })
+          }
+
+          const total = task.galleryTotal || task.entries.length || 1
+          task.progress = Math.min(100, Math.round(((task.galleryDownloaded + task.gallerySkipped) / total) * 100))
+          task.streamLabel = `${task.galleryDownloaded} / ${total}`
+          this._notifyProgress(task)
+        } else if (parsed.type === 'skipped') {
+          task.gallerySkipped++
+          const idx = task.galleryDownloaded + task.gallerySkipped - 1
+
+          if (Array.isArray(task.entries) && task.entries[idx]) {
+            task.entries[idx].filePath = parsed.filePath
+            task.entries[idx].title = parsed.filename || task.entries[idx].title
+            task.entries[idx].status = 'completed'
+            task.entries[idx].progress = 100
+            task.entries[idx].isSkipped = true
+          } else {
+            if (!Array.isArray(task.entries)) task.entries = []
+            task.entries.push({
+              index: task.entries.length + 1,
+              filePath: parsed.filePath,
+              title: parsed.filename,
+              status: 'completed',
+              progress: 100,
+              isSkipped: true
+            })
+          }
+
+          const total = task.galleryTotal || task.entries.length || 1
+          task.progress = Math.min(100, Math.round(((task.galleryDownloaded + task.gallerySkipped) / total) * 100))
+          this._notifyProgress(task)
+        } else if (parsed.type === 'postprocess') {
+          task.streamLabel = parsed.message
+          this._notifyProgress(task)
+        }
+      }
+    })
+
+    proc.stderr.on('data', (data) => {
+      const text = data.toString()
+      if (!task.errorLog) task.errorLog = []
+      for (const line of text.split('\n')) {
+        const trimmed = line.trim()
+        if (trimmed) {
+          task.errorLog.push(trimmed)
+          if (task.errorLog.length > 100) task.errorLog.shift()
+        }
+      }
+    })
+
+    proc.on('close', (code) => {
+      this.processes.delete(task.id)
+      try {
+        if (taskConfigPath && existsSync(taskConfigPath)) {
+          unlinkSync(taskConfigPath)
+        }
+      } catch {}
+
+      if (task.status === 'cancelled') {
+        this._saveTasks()
+        this._notifyTaskUpdate({ ...task })
+        this._processQueue()
+        return
+      }
+
+      if (code === 0 || task.galleryDownloaded > 0) {
+        task.status = 'completed'
+        task.progress = 100
+        task.streamLabel = ''
+
+        if (Array.isArray(task.entries)) {
+          task.entries.forEach((e) => {
+            if (e.status !== 'completed') {
+              e.status = 'completed'
+              e.progress = 100
+            }
+          })
+        }
+
+        try {
+          const currentSettings = this.store.getSettings()
+          if (currentSettings.notifyOnComplete && Notification.isSupported()) {
+            const notif = new Notification({
+              title: 'Gallery-DL Client',
+              body: `✓ Загрузка галереи завершена: ${task.title || 'Галерея готова'}`
+            })
+            notif.on('click', () => {
+              if (task.filePath && existsSync(task.filePath)) {
+                shell.showItemInFolder(task.filePath)
+              }
+            })
+            notif.show()
+          }
+          if (currentSettings.soundOnComplete) {
+            shell.beep()
+          }
+          if (currentSettings.autoOpenFolder && task.filePath && existsSync(task.filePath)) {
+            shell.showItemInFolder(task.filePath)
+          }
+        } catch (e) {
+          console.error('Notification/Sound error:', e)
+        }
+      } else {
+        const fullErr = (task.errorLog || []).join(' ')
+        if (
+          !task._triedFallback &&
+          task.engine === 'gallery-dl' &&
+          (fullErr.includes('No suitable extractor') ||
+            fullErr.includes('Unsupported URL') ||
+            fullErr.includes('Unknown extractor'))
+        ) {
+          console.log(`[TaskQueue:Fallback] gallery-dl unsupported for ${task.url}. Cascading to yt-dlp...`)
+          task._triedFallback = true
+          task.engine = 'yt-dlp'
+          task.status = 'pending'
+          task.errorLog = []
+          task.errorMessage = null
+          this._saveTasks()
+          this._notifyTaskUpdate({ ...task })
+          this._processQueue()
+          return
+        }
+
+        task.status = 'error'
+        if (!task.errorMessage && task.errorLog && task.errorLog.length > 0) {
+          const errLine = task.errorLog.find((l) => l.includes('[error]') || l.startsWith('ERROR:')) || task.errorLog[task.errorLog.length - 1]
+          task.errorMessage = (errLine || 'Ошибка загрузки галереи').replace(/^.*\[error\]\s*/, '')
         }
       }
       this._saveTasks()
@@ -461,19 +798,31 @@ class TaskQueue {
 
     // Output template & playlist folder structure
     let outputPath
+    const videoFolderStructure = settings.videoFolderStructure || 'flat'
+    let folderPrefix = ''
+    if (videoFolderStructure === 'channel') {
+      folderPrefix = '%(uploader,channel)s'
+    } else if (videoFolderStructure === 'service_channel') {
+      folderPrefix = '%(extractor)s/%(uploader,channel)s'
+    }
+
     if (config.isPlaylist) {
       args.push('--yes-playlist')
       if (config.playlistItems) {
         args.push('--playlist-items', String(config.playlistItems))
       }
       const itemTemplate = settings.nameTemplate || '%(playlist_index)02d - %(title)s.%(ext)s'
-      outputPath = join(settings.downloadPath, '%(playlist_title,playlist)s', itemTemplate)
+      outputPath = folderPrefix
+        ? join(settings.downloadPath, folderPrefix, '%(playlist_title,playlist)s', itemTemplate)
+        : join(settings.downloadPath, '%(playlist_title,playlist)s', itemTemplate)
     } else {
       if (!config.allowPlaylists) {
         args.push('--no-playlist')
       }
       const template = settings.nameTemplate || '%(title)s.%(ext)s'
-      outputPath = join(settings.downloadPath, template)
+      outputPath = folderPrefix
+        ? join(settings.downloadPath, folderPrefix, template)
+        : join(settings.downloadPath, template)
     }
     args.push('-o', outputPath)
 
@@ -492,6 +841,17 @@ class TaskQueue {
       args.push('--cookies-from-browser', settings.cookiesFromBrowser.trim())
     } else if (settings.cookiesFilePath && settings.cookiesFilePath.trim()) {
       args.push('--cookies', settings.cookiesFilePath.trim())
+    } else if (this.accountManager) {
+      const u = (task.url || '').toLowerCase()
+      let cPath = null
+      if (u.includes('reddit.com')) cPath = this.accountManager.getCookiesPath('reddit')
+      else if (u.includes('twitter.com') || u.includes('x.com')) cPath = this.accountManager.getCookiesPath('twitter')
+      else if (u.includes('instagram.com')) cPath = this.accountManager.getCookiesPath('instagram')
+      else if (u.includes('patreon.com')) cPath = this.accountManager.getCookiesPath('patreon')
+
+      if (cPath && existsSync(cPath)) {
+        args.push('--cookies', cPath)
+      }
     }
 
     // Metadata & thumbnail
@@ -621,6 +981,7 @@ class TaskQueue {
     if (this.progressCallback) {
       this.progressCallback({
         id: task.id,
+        engine: task.engine || 'yt-dlp',
         progress: task.progress,
         speed: task.speed,
         eta: task.eta,
@@ -630,6 +991,9 @@ class TaskQueue {
         playlistCurrent: task.playlistCurrent || null,
         playlistTotal: task.playlistTotal || null,
         playlistTitle: task.playlistTitle || null,
+        galleryDownloaded: task.galleryDownloaded || 0,
+        gallerySkipped: task.gallerySkipped || 0,
+        galleryTotal: task.galleryTotal || null,
         entries: task.entries || []
       })
     }

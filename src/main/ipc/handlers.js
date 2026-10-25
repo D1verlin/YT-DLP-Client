@@ -2,8 +2,30 @@ import { ipcMain, dialog, app, shell } from 'electron'
 import { execFile } from 'child_process'
 import { normalize, resolve, dirname, join } from 'path'
 import { existsSync, statSync, readFileSync, readdirSync } from 'fs'
+import { detectEngine, resolveShareUrl } from '../utils/engineRouter'
+import { fetchRedditDirect } from '../utils/redditDirect'
 
-function registerIpcHandlers(mainWindow, store, binaryManager, taskQueue, appUpdater, pluginManager) {
+function logToApp(mainWindow, level, ...args) {
+  const msg = args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ')
+  if (level === 'error') console.error(`[Main] ${msg}`)
+  else if (level === 'warn') console.warn(`[Main] ${msg}`)
+  else console.log(`[Main] ${msg}`)
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('app:log', { level, message: msg, time: new Date().toLocaleTimeString() })
+  }
+}
+
+function registerIpcHandlers(
+  mainWindow,
+  store,
+  binaryManager,
+  taskQueue,
+  appUpdater,
+  pluginManager,
+  accountManager,
+  galleryConfigManager
+) {
   // ─── Binaries ─────────────────────────────────────────────────────────────
   ipcMain.handle('binaries:check', () => ({
     ready: binaryManager.areBinariesReady(),
@@ -23,12 +45,22 @@ function registerIpcHandlers(mainWindow, store, binaryManager, taskQueue, appUpd
   ipcMain.handle('binaries:downloadFfmpeg', () => binaryManager.downloadFfmpeg((progress) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('binaries:progress', progress)
   }))
+  ipcMain.handle('binaries:updateGalleryDl', () => binaryManager.updateGalleryDl((progress) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('binaries:progress', progress)
+  }))
+  ipcMain.handle('binaries:downloadGalleryDl', () => binaryManager.downloadGalleryDl((progress) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('binaries:progress', progress)
+  }))
   ipcMain.handle('binaries:setCustomYtDlp', (_, filePath) => {
     const ok = binaryManager.setCustomYtDlp(filePath)
     return { success: ok }
   })
   ipcMain.handle('binaries:setCustomFfmpeg', (_, filePath) => {
     const ok = binaryManager.setCustomFfmpeg(filePath)
+    return { success: ok }
+  })
+  ipcMain.handle('binaries:setCustomGalleryDl', (_, filePath) => {
+    const ok = binaryManager.setCustomGalleryDl(filePath)
     return { success: ok }
   })
 
@@ -70,151 +102,105 @@ function registerIpcHandlers(mainWindow, store, binaryManager, taskQueue, appUpd
     return { success: false }
   })
 
+  // ─── Accounts & Auth ───────────────────────────────────────────────────────
+  ipcMain.handle('accounts:list', () => {
+    return accountManager ? accountManager.listAccounts() : []
+  })
+  ipcMain.handle('accounts:loginBrowser', (_, serviceId) => {
+    return accountManager
+      ? accountManager.loginBrowser(serviceId, mainWindow)
+      : { success: false, error: 'AccountManager not available' }
+  })
+  ipcMain.handle('accounts:loginOAuth', (_, serviceId) => {
+    return accountManager
+      ? accountManager.loginOAuth(serviceId, mainWindow)
+      : { success: false, error: 'AccountManager not available' }
+  })
+  ipcMain.handle('accounts:saveCredentials', (_, serviceId, creds) => {
+    return accountManager
+      ? accountManager.saveCredentials(serviceId, creds)
+      : { success: false, error: 'AccountManager not available' }
+  })
+  ipcMain.handle('accounts:logout', (_, serviceId) => {
+    return accountManager
+      ? accountManager.logout(serviceId)
+      : { success: false, error: 'AccountManager not available' }
+  })
+
   // ─── URL Analysis ──────────────────────────────────────────────────────────
-  ipcMain.handle('url:analyze', (_, url) => {
-    return new Promise((resolveResult) => {
-      const ytDlpPath = binaryManager.getYtDlpPath()
-      const settings = store.getSettings()
+  ipcMain.handle('url:analyze', async (_, rawUrl, forcedEngine) => {
+    if (!rawUrl || typeof rawUrl !== 'string' || !rawUrl.trim()) {
+      return { success: false, error: 'URL не указан' }
+    }
 
-      const args = ['--dump-single-json', '--no-warnings', '--flat-playlist']
-      if (settings.cookiesFromBrowser && settings.cookiesFromBrowser.trim()) {
-        args.push('--cookies-from-browser', settings.cookiesFromBrowser.trim())
-      } else if (settings.cookiesFilePath && settings.cookiesFilePath.trim()) {
-        args.push('--cookies', settings.cookiesFilePath.trim())
+    logToApp(mainWindow, 'info', '──────────────────────────────────────────────────────────')
+    logToApp(mainWindow, 'info', `[Analyze] Incoming URL: ${rawUrl}`)
+
+    const { url, error: resolveErr } = await resolveShareUrl(rawUrl)
+    if (resolveErr) {
+      logToApp(mainWindow, 'error', `[Analyze] URL resolution error: ${resolveErr}`)
+      return { success: false, error: resolveErr }
+    }
+    if (url !== rawUrl) {
+      logToApp(mainWindow, 'info', `[Analyze] Resolved canonical URL: ${url}`)
+    }
+
+    const preferred = forcedEngine || store.getSettings()?.preferredEngine || 'auto'
+    const route = detectEngine(url, preferred)
+    logToApp(mainWindow, 'info', `[Analyze] Preferred engine: "${preferred}", Routed engine: "${route}"`)
+
+    // Fast-path / Fallback for Reddit posts (bypasses Python TLS fingerprint block)
+    if (url.includes('reddit.com') && url.includes('/comments/')) {
+      logToApp(mainWindow, 'info', '[Analyze] Reddit post detected. Extracting post via native Reddit parser...')
+      const directRes = await fetchRedditDirect(url, accountManager)
+      if (directRes.success) {
+        logToApp(
+          mainWindow,
+          'info',
+          `[Analyze] Native Reddit extractor succeeded: "${directRes.data.title}" with ${directRes.data.galleryCount} media item(s).`
+        )
+        return directRes
+      } else {
+        logToApp(mainWindow, 'warn', `[Analyze] Native Reddit extractor failed: ${directRes.error}. Falling back to standard pipeline...`)
       }
+    }
 
-      if (pluginManager) {
-        try {
-          const pDir = pluginManager.getPluginsDir()
-          if (existsSync(pDir) && readdirSync(pDir).length > 0) {
-            args.push('--plugin-dirs', pDir)
-          }
-        } catch {
-          // ignore
-        }
+    if (route === 'gallery-dl' || route === 'cascade-gallery-first') {
+      logToApp(mainWindow, 'info', '[Analyze] Analyzing with gallery-dl...')
+      const gdlRes = await analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountManager, mainWindow)
+      if (gdlRes.success) {
+        logToApp(mainWindow, 'info', `[Analyze] gallery-dl analysis succeeded: "${gdlRes.data?.title}"`)
+        return gdlRes
       }
+      logToApp(mainWindow, 'warn', `[Analyze] gallery-dl failed: ${gdlRes.error}`)
+      if (route === 'cascade-gallery-first' || preferred === 'auto') {
+        logToApp(mainWindow, 'info', '[Analyze] Cascading to yt-dlp...')
+        return analyzeWithYtDlp(url, binaryManager, store, pluginManager, accountManager)
+      }
+      return gdlRes
+    }
 
-      args.push(url.trim())
+    // Default or yt-dlp path
+    logToApp(mainWindow, 'info', '[Analyze] Analyzing with yt-dlp...')
+    const ytdlRes = await analyzeWithYtDlp(url, binaryManager, store, pluginManager, accountManager)
+    if (ytdlRes.success) {
+      logToApp(mainWindow, 'info', `[Analyze] yt-dlp analysis succeeded: "${ytdlRes.data?.title}"`)
+      return ytdlRes
+    }
+    logToApp(mainWindow, 'warn', `[Analyze] yt-dlp failed: ${ytdlRes.error}`)
 
-      execFile(
-        ytDlpPath,
-        args,
-        {
-          maxBuffer: 25 * 1024 * 1024,
-          timeout: 60000,
-          env: {
-            ...process.env,
-            PYTHONIOENCODING: 'utf-8',
-            LC_ALL: 'C.UTF-8',
-            LANG: 'C.UTF-8'
-          },
-          windowsHide: true
-        },
-        (error, stdout, stderr) => {
-          if (error) {
-            const errLine = stderr
-              ? stderr.split('\n').find((l) => l.startsWith('ERROR:')) || stderr.split('\n')[0]
-              : error.message
-            resolveResult({ success: false, error: (errLine || 'Ошибка анализа URL').replace(/^ERROR:\s*/, '') })
-            return
-          }
-          try {
-            const data = JSON.parse(stdout)
-            const isPlaylist = data._type === 'playlist' || Array.isArray(data.entries)
+    // Fallback to gallery-dl if auto or cascade
+    if (route === 'auto' || route === 'cascade-ytdlp-first') {
+      logToApp(mainWindow, 'info', '[Analyze] Cascading to gallery-dl...')
+      const gdlRes = await analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountManager, mainWindow)
+      if (gdlRes.success) {
+        logToApp(mainWindow, 'info', `[Analyze] gallery-dl fallback succeeded: "${gdlRes.data?.title}"`)
+        return gdlRes
+      }
+      logToApp(mainWindow, 'warn', `[Analyze] gallery-dl fallback failed: ${gdlRes.error}`)
+    }
 
-            if (isPlaylist) {
-              const entries = data.entries || []
-              const thumbnails = data.thumbnails || []
-              const firstEntryThumb = entries[0]?.thumbnails?.[entries[0]?.thumbnails?.length - 1]?.url || entries[0]?.thumbnail || null
-              const thumbnail = (thumbnails[thumbnails.length - 1] || {}).url || firstEntryThumb || data.thumbnail || null
-              const totalDuration = entries.reduce((acc, e) => acc + (e.duration || 0), 0)
-
-              resolveResult({
-                success: true,
-                data: {
-                  isPlaylist: true,
-                  playlistCount: entries.length || data.playlist_count || 0,
-                  title: data.title || data.playlist_title || '',
-                  thumbnail,
-                  duration: totalDuration,
-                  uploader: data.uploader || data.channel || entries[0]?.uploader || '',
-                  viewCount: data.view_count || null,
-                  platform: data.extractor_key || data.extractor || 'Playlist',
-                  description: data.description ? (data.description.length > 250 ? data.description.substring(0, 250) + '...' : data.description) : '',
-                  entries: entries.slice(0, 300).map((e, idx) => ({
-                    index: idx + 1,
-                    id: e.id,
-                    title: e.title,
-                    duration: e.duration,
-                    uploader: e.uploader || e.channel || '',
-                    url: e.webpage_url || e.url || (e.id ? `https://www.youtube.com/watch?v=${e.id}` : null)
-                  })),
-                  videoQualities: [
-                    { label: '1080p Full HD', value: '1080' },
-                    { label: '720p HD', value: '720' },
-                    { label: '480p SD', value: '480' }
-                  ],
-                  hasAudio: true
-                }
-              })
-              return
-            }
-
-            // Single Video
-            const formats = data.formats || []
-            const heights = [
-              ...new Set(
-                formats
-                  .filter((f) => f.vcodec && f.vcodec !== 'none' && f.height)
-                  .map((f) => f.height)
-                  .sort((a, b) => b - a)
-              )
-            ]
-            const videoQualities = heights.map((h) => ({
-              label: h >= 2160 ? `4K (${h}p)` : h >= 1440 ? `2K (${h}p)` : h >= 1080 ? `1080p Full HD` : `${h}p`,
-              value: String(h)
-            }))
-
-            const thumbnails = data.thumbnails || []
-            const thumbnail =
-              (thumbnails[thumbnails.length - 1] || {}).url || data.thumbnail || null
-
-            // Formatted upload date if available (YYYYMMDD -> DD.MM.YYYY)
-            let uploadDate = null
-            if (data.upload_date && data.upload_date.length === 8) {
-              const y = data.upload_date.slice(0, 4)
-              const m = data.upload_date.slice(4, 6)
-              const d = data.upload_date.slice(6, 8)
-              uploadDate = `${d}.${m}.${y}`
-            }
-
-            resolveResult({
-              success: true,
-              data: {
-                isPlaylist: false,
-                title: data.title,
-                thumbnail,
-                duration: data.duration,
-                uploader: data.uploader || data.channel || data.creator || data.artist || '',
-                uploaderUrl: data.uploader_url || data.channel_url || null,
-                viewCount: data.view_count || null,
-                likeCount: data.like_count || null,
-                uploadDate,
-                fps: data.fps || null,
-                filesizeApprox: data.filesize_approx || data.filesize || null,
-                platform: data.extractor_key || data.extractor || 'Web',
-                tags: Array.isArray(data.tags) ? data.tags.slice(0, 5) : [],
-                description: data.description ? (data.description.length > 250 ? data.description.substring(0, 250) + '...' : data.description) : '',
-                videoQualities,
-                hasAudio: formats.some((f) => f.acodec && f.acodec !== 'none')
-              }
-            })
-          } catch {
-            resolveResult({ success: false, error: 'Не удалось распарсить информацию о видео' })
-          }
-        }
-      )
-    })
+    return ytdlRes
   })
 
   // ─── Downloads ────────────────────────────────────────────────────────────
@@ -225,12 +211,72 @@ function registerIpcHandlers(mainWindow, store, binaryManager, taskQueue, appUpd
     if (!mainWindow.isDestroyed()) mainWindow.webContents.send('task:update', data)
   })
 
-  ipcMain.handle('download:start', (_, options) => {
-    const task = taskQueue.addTask(options)
+  ipcMain.handle('download:start', async (_, options) => {
+    let resolvedOptions = { ...options }
+    if (resolvedOptions.url) {
+      const { url } = await resolveShareUrl(resolvedOptions.url)
+      resolvedOptions.url = url
+    }
+    const task = taskQueue.addTask(resolvedOptions)
     return { success: true, task }
   })
-  ipcMain.handle('download:batch', (_, items) => {
-    const tasks = (Array.isArray(items) ? items : []).map((opt) => taskQueue.addTask(opt))
+  ipcMain.handle('download:batch', async (_, items) => {
+    const list = Array.isArray(items) ? items : []
+    const resolvedItems = await Promise.all(
+      list.map(async (opt) => {
+        if (!opt?.url) return opt
+        const { url } = await resolveShareUrl(opt.url)
+        let engine = opt.engine || opt.config?.engine || 'auto'
+
+        if (engine === 'auto') {
+          const detected = detectEngine(url, 'auto')
+          engine = (detected === 'gallery-dl' || detected === 'cascade-gallery-first')
+            ? 'gallery-dl'
+            : 'yt-dlp'
+        }
+
+        // Fast-path / pre-resolution for Reddit links in batch mode
+        if (url.includes('reddit.com') && url.includes('/comments/')) {
+          try {
+            const directRes = await fetchRedditDirect(url, accountManager)
+            if (directRes.success && directRes.data) {
+              return {
+                ...opt,
+                url,
+                engine: 'gallery-dl',
+                title: directRes.data.title || opt.title,
+                uploader: directRes.data.uploader || '',
+                channel: directRes.data.uploader || '',
+                category: directRes.data.category || 'reddit',
+                subcategory: directRes.data.subcategory || '',
+                thumbnail: directRes.data.thumbnail || null,
+                entries: directRes.data.entries || [],
+                galleryCount: directRes.data.galleryCount || directRes.data.entries?.length || 0,
+                config: {
+                  ...(opt.config || {}),
+                  engine: 'gallery-dl',
+                  format: 'gallery'
+                }
+              }
+            }
+          } catch {}
+        }
+
+        return {
+          ...opt,
+          url,
+          engine,
+          config: {
+            ...(opt.config || {}),
+            engine,
+            format: opt.config?.format === 'auto'
+              ? (engine === 'gallery-dl' ? 'gallery' : 'video')
+              : (opt.config?.format || (engine === 'gallery-dl' ? 'gallery' : 'video'))
+          }
+        }
+      })
+    )
+    const tasks = resolvedItems.map((opt) => taskQueue.addTask(opt))
     return { success: true, tasks }
   })
   ipcMain.handle('download:cancel', (_, id) => ({ success: taskQueue.cancelTask(id) }))
@@ -419,6 +465,34 @@ function registerIpcHandlers(mainWindow, store, binaryManager, taskQueue, appUpd
     }
   })
 
+  ipcMain.handle('sites:getGalleryDlList', () => {
+    return new Promise((resolve) => {
+      const galleryDlPath = binaryManager.getGalleryDlPath()
+      if (!existsSync(galleryDlPath)) {
+        return resolve({ success: false, error: 'gallery-dl не найден', sites: [] })
+      }
+
+      execFile(galleryDlPath, ['--list-extractors'], { timeout: 12000, windowsHide: true }, (err, stdout) => {
+        if (err && !stdout) {
+          return resolve({ success: false, error: err.message, sites: [] })
+        }
+        const lines = (stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+        const sites = []
+        const authKeywords = ['pixiv', 'twitter', 'instagram', 'patreon', 'danbooru', 'gelbooru', 'kemono', 'exhentai', 'deviantart', 'reddit', 'fanbox', 'e621', 'wallhaven']
+
+        for (const line of lines) {
+          const lower = line.toLowerCase()
+          sites.push({
+            name: line,
+            category: 'gallery-dl',
+            hasAuth: authKeywords.some((k) => lower.includes(k))
+          })
+        }
+        resolve({ success: true, sites, total: sites.length })
+      })
+    })
+  })
+
   // ─── Plugin Manager ────────────────────────────────────────────────────────
   ipcMain.handle('plugins:list', () => {
     if (!pluginManager) return []
@@ -463,6 +537,336 @@ function registerIpcHandlers(mainWindow, store, binaryManager, taskQueue, appUpd
     })
     if (result.canceled || !result.filePaths.length) return null
     return result.filePaths[0]
+  })
+}
+
+function analyzeWithYtDlp(url, binaryManager, store, pluginManager, accountManager) {
+  return new Promise((resolveResult) => {
+    const ytDlpPath = binaryManager.getYtDlpPath()
+    const settings = store.getSettings()
+
+    const args = ['--dump-single-json', '--no-warnings', '--flat-playlist']
+    if (settings.cookiesFromBrowser && settings.cookiesFromBrowser.trim()) {
+      args.push('--cookies-from-browser', settings.cookiesFromBrowser.trim())
+    } else if (settings.cookiesFilePath && settings.cookiesFilePath.trim()) {
+      args.push('--cookies', settings.cookiesFilePath.trim())
+    } else if (accountManager) {
+      const u = url.toLowerCase()
+      let cPath = null
+      if (u.includes('reddit.com')) cPath = accountManager.getCookiesPath('reddit')
+      else if (u.includes('twitter.com') || u.includes('x.com')) cPath = accountManager.getCookiesPath('twitter')
+      else if (u.includes('instagram.com')) cPath = accountManager.getCookiesPath('instagram')
+      else if (u.includes('patreon.com')) cPath = accountManager.getCookiesPath('patreon')
+
+      if (cPath && existsSync(cPath)) {
+        args.push('--cookies', cPath)
+      }
+    }
+
+    if (pluginManager) {
+      try {
+        const pDir = pluginManager.getPluginsDir()
+        if (existsSync(pDir) && readdirSync(pDir).length > 0) {
+          args.push('--plugin-dirs', pDir)
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    args.push(url.trim())
+
+    execFile(
+      ytDlpPath,
+      args,
+      {
+        maxBuffer: 25 * 1024 * 1024,
+        timeout: 60000,
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: 'utf-8',
+          LC_ALL: 'C.UTF-8',
+          LANG: 'C.UTF-8'
+        },
+        windowsHide: true
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const errLine = stderr
+            ? stderr.split('\n').find((l) => l.startsWith('ERROR:')) || stderr.split('\n')[0]
+            : error.message
+          let cleanErr = (errLine || 'Ошибка анализа URL').replace(/^ERROR:\s*/, '')
+          if (
+            cleanErr.includes('Account authentication is required') ||
+            cleanErr.includes('Sign in to confirm you’re not a bot') ||
+            cleanErr.includes('Private video') ||
+            cleanErr.includes('Sign in to view')
+          ) {
+            cleanErr =
+              'Требуется авторизация в аккаунте (контент 18+ / NSFW заблокирован без входа). Войдите в Reddit во вкладке «Настройки -> Аккаунты и Вход» или выберите браузер во вкладке «Настройки -> Cookies».'
+          }
+          resolveResult({ success: false, error: cleanErr })
+          return
+        }
+        try {
+          const data = JSON.parse(stdout)
+          const isPlaylist = data._type === 'playlist' || Array.isArray(data.entries)
+
+          if (isPlaylist) {
+            const entries = data.entries || []
+            const thumbnails = data.thumbnails || []
+            const firstEntryThumb = entries[0]?.thumbnails?.[entries[0]?.thumbnails?.length - 1]?.url || entries[0]?.thumbnail || null
+            const thumbnail = (thumbnails[thumbnails.length - 1] || {}).url || firstEntryThumb || data.thumbnail || null
+            const totalDuration = entries.reduce((acc, e) => acc + (e.duration || 0), 0)
+
+            resolveResult({
+              success: true,
+              data: {
+                engine: 'yt-dlp',
+                isPlaylist: true,
+                playlistCount: entries.length || data.playlist_count || 0,
+                title: data.title || data.playlist_title || '',
+                thumbnail,
+                duration: totalDuration,
+                uploader: data.uploader || data.channel || entries[0]?.uploader || '',
+                viewCount: data.view_count || null,
+                platform: data.extractor_key || data.extractor || 'Playlist',
+                description: data.description ? (data.description.length > 250 ? data.description.substring(0, 250) + '...' : data.description) : '',
+                entries: entries.slice(0, 300).map((e, idx) => ({
+                  index: idx + 1,
+                  id: e.id,
+                  title: e.title,
+                  duration: e.duration,
+                  uploader: e.uploader || e.channel || '',
+                  url: e.webpage_url || e.url || (e.id ? `https://www.youtube.com/watch?v=${e.id}` : null)
+                })),
+                videoQualities: [
+                  { label: '1080p Full HD', value: '1080' },
+                  { label: '720p HD', value: '720' },
+                  { label: '480p SD', value: '480' }
+                ],
+                hasAudio: true
+              }
+            })
+            return
+          }
+
+          // Single Video
+          const formats = data.formats || []
+          const heights = [
+            ...new Set(
+              formats
+                .filter((f) => f.vcodec && f.vcodec !== 'none' && f.height)
+                .map((f) => f.height)
+                .sort((a, b) => b - a)
+            )
+          ]
+          const videoQualities = heights.map((h) => ({
+            label: h >= 2160 ? `4K (${h}p)` : h >= 1440 ? `2K (${h}p)` : h >= 1080 ? `1080p Full HD` : `${h}p`,
+            value: String(h)
+          }))
+
+          const thumbnails = data.thumbnails || []
+          const thumbnail =
+            (thumbnails[thumbnails.length - 1] || {}).url || data.thumbnail || null
+
+          let uploadDate = null
+          if (data.upload_date && data.upload_date.length === 8) {
+            const y = data.upload_date.slice(0, 4)
+            const m = data.upload_date.slice(4, 6)
+            const d = data.upload_date.slice(6, 8)
+            uploadDate = `${d}.${m}.${y}`
+          }
+
+          resolveResult({
+            success: true,
+            data: {
+              engine: 'yt-dlp',
+              isPlaylist: false,
+              title: data.title,
+              thumbnail,
+              duration: data.duration,
+              uploader: data.uploader || data.channel || data.creator || data.artist || '',
+              uploaderUrl: data.uploader_url || data.channel_url || null,
+              viewCount: data.view_count || null,
+              likeCount: data.like_count || null,
+              uploadDate,
+              fps: data.fps || null,
+              filesizeApprox: data.filesize_approx || data.filesize || null,
+              platform: data.extractor_key || data.extractor || 'Web',
+              tags: Array.isArray(data.tags) ? data.tags.slice(0, 5) : [],
+              description: data.description ? (data.description.length > 250 ? data.description.substring(0, 250) + '...' : data.description) : '',
+              videoQualities,
+              hasAudio: formats.some((f) => f.acodec && f.acodec !== 'none')
+            }
+          })
+        } catch {
+          resolveResult({ success: false, error: 'Не удалось распарсить информацию о видео' })
+        }
+      }
+    )
+  })
+}
+
+function analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountManager, mainWindow) {
+  return new Promise((resolveResult) => {
+    const galleryDlPath = binaryManager.getGalleryDlPath()
+    if (!existsSync(galleryDlPath)) {
+      logToApp(mainWindow, 'error', `[gallery-dl] Executable not found: ${galleryDlPath}`)
+      return resolveResult({ success: false, error: 'gallery-dl не найден на диске' })
+    }
+
+    const configPath = galleryConfigManager ? galleryConfigManager.generateConfig() : null
+    const args = []
+    if (configPath) args.push('--config', configPath)
+    args.push('--dump-json', '--range', '1-40', url.trim())
+
+    logToApp(mainWindow, 'info', `[gallery-dl] Running: "${galleryDlPath}" ${args.join(' ')}`)
+
+    execFile(
+      galleryDlPath,
+      args,
+      {
+        maxBuffer: 25 * 1024 * 1024,
+        timeout: 60000,
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: 'utf-8',
+          LC_ALL: 'C.UTF-8',
+          LANG: 'C.UTF-8'
+        },
+        windowsHide: true
+      },
+      async (error, stdout, stderr) => {
+        if (error && !stdout) {
+          logToApp(mainWindow, 'warn', `[gallery-dl] Failed with error: ${error.message}`)
+          if (stderr) logToApp(mainWindow, 'warn', `[gallery-dl] STDERR: ${stderr.trim()}`)
+
+          // Reddit fallback
+          if (url.includes('reddit.com')) {
+            logToApp(mainWindow, 'info', '[gallery-dl] Trying native Reddit fallback extractor...')
+            const directRes = await fetchRedditDirect(url, accountManager)
+            if (directRes.success) {
+              logToApp(mainWindow, 'info', `[gallery-dl] Native Reddit extractor recovered ${directRes.data.galleryCount} items!`)
+              return resolveResult(directRes)
+            }
+          }
+
+          const errLine = stderr
+            ? stderr.split('\n').find((l) => l.includes('[error]') || l.startsWith('ERROR:')) || stderr.split('\n')[0]
+            : error.message
+          return resolveResult({
+            success: false,
+            error: (errLine || 'Не удалось проанализировать галерею').replace(/^.*\[error\]\s*/i, '').replace(/^ERROR:\s*/i, '')
+          })
+        }
+
+        try {
+          const lines = (stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+          let dirMeta = null
+          const previewItems = []
+          let abortError = null
+
+          for (const line of lines) {
+            try {
+              const parsed = JSON.parse(line)
+              if (Array.isArray(parsed) && parsed.length >= 2) {
+                const [code, itemData] = parsed
+                if (code === -1 && itemData) {
+                  abortError = itemData.message || itemData.error || null
+                } else if (code === 2) {
+                  dirMeta = itemData
+                } else if (code === 3 && itemData) {
+                  previewItems.push(itemData)
+                }
+              }
+            } catch {}
+          }
+
+          logToApp(mainWindow, 'info', `[gallery-dl] Parsed ${lines.length} lines, found ${previewItems.length} media item(s)`)
+
+          if (previewItems.length === 0) {
+            // Reddit fallback if 0 items or blocked
+            if (url.includes('reddit.com')) {
+              logToApp(mainWindow, 'info', '[gallery-dl] 0 items from gallery-dl. Trying native Reddit fallback extractor...')
+              const directRes = await fetchRedditDirect(url, accountManager)
+              if (directRes.success) {
+                logToApp(
+                  mainWindow,
+                  'info',
+                  `[gallery-dl] Native Reddit extractor recovered ${directRes.data.galleryCount} media item(s)!`
+                )
+                return resolveResult(directRes)
+              }
+            }
+
+            const errDetail = abortError || (stderr && stderr.includes('[error]') ? stderr.split('\n').find((l) => l.includes('[error]')) : null)
+            if (errDetail) {
+              const lower = String(errDetail).toLowerCase()
+              if (
+                lower.includes('blocked by network security') ||
+                lower.includes('authentication') ||
+                lower.includes('403') ||
+                lower.includes('login') ||
+                lower.includes('nsfw')
+              ) {
+                return resolveResult({
+                  success: false,
+                  error:
+                    'Требуется авторизация в аккаунте Reddit (контент 18+ / NSFW заблокирован сетью без входа). Войдите в Reddit во вкладке «Настройки -> Аккаунты и Вход» или вставьте cookie reddit_session.'
+                })
+              }
+              return resolveResult({
+                success: false,
+                error: errDetail.replace(/^.*\[error\]\s*/i, '').trim()
+              })
+            }
+            return resolveResult({ success: false, error: 'Медиафайлы не найдены в галерее' })
+          }
+
+          const firstItem = previewItems[0] || {}
+          const thumbnail = firstItem.thumbnail || firstItem.url || null
+          const title = dirMeta?.title || dirMeta?.user || dirMeta?.category || 'Галерея'
+          const uploader = dirMeta?.user || dirMeta?.uploader || dirMeta?.artist || ''
+
+          resolveResult({
+            success: true,
+            data: {
+              engine: 'gallery-dl',
+              isGallery: true,
+              category: dirMeta?.category || 'gallery',
+              subcategory: dirMeta?.subcategory || '',
+              title,
+              uploader,
+              thumbnail,
+              galleryCount: previewItems.length,
+              hasUgoira: previewItems.some((i) => i.extension === 'zip') || dirMeta?.subcategory === 'ugoira',
+              isManga: dirMeta?.subcategory === 'manga' || url.toLowerCase().includes('manga'),
+              tags: Array.isArray(dirMeta?.tags) ? dirMeta.tags.slice(0, 15) : [],
+              description: dirMeta?.description ? (dirMeta.description.length > 250 ? dirMeta.description.substring(0, 250) + '...' : dirMeta.description) : '',
+              previewItems: previewItems.slice(0, 40).map((it, idx) => ({
+                index: idx + 1,
+                url: it.url,
+                thumbnail: it.thumbnail || it.url,
+                filename: it.filename || `item_${idx + 1}`,
+                extension: it.extension || 'jpg',
+                width: it.width || null,
+                height: it.height || null
+              })),
+              entries: previewItems.map((it, idx) => ({
+                index: idx + 1,
+                url: it.url,
+                title: it.filename || `item_${idx + 1}`,
+                extension: it.extension || 'jpg'
+              }))
+            }
+          })
+        } catch (e) {
+          logToApp(mainWindow, 'error', `[gallery-dl] Parsing exception: ${e.message}`)
+          resolveResult({ success: false, error: 'Ошибка разбора структуры галереи' })
+        }
+      }
+    )
   })
 }
 

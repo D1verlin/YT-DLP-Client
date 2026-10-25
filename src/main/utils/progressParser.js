@@ -85,10 +85,6 @@ function isFragmentPath(p) {
   return FRAGMENT_REGEX.test(p) || p.endsWith('.part') || p.endsWith('.ytdl')
 }
 
-function parseCompleted(line) {
-  return line.includes('[download] 100%') || line.includes('has already been downloaded')
-}
-
 export {
   parseProgress,
   parseDestination,
@@ -97,6 +93,5 @@ export {
   parsePlaylistTitle,
   parseMerging,
   parseMergeDestination,
-  isFragmentPath,
-  parseCompleted
+  isFragmentPath
 }

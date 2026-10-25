@@ -61,21 +61,13 @@ export default function FluidWaveform({ analyzing = false }) {
 
       const centerY = height / 2
 
-      // Create horizontal gradient that seamlessly fades to 0% at left/right edges
-      const grad = ctx.createLinearGradient(0, 0, width, 0)
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0)')
-      grad.addColorStop(0.18, 'rgba(255, 255, 255, 0.25)')
-      grad.addColorStop(0.5, 'rgba(255, 255, 255, 0.95)')
-      grad.addColorStop(0.82, 'rgba(255, 255, 255, 0.25)')
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)')
-
       ctx.save()
-      ctx.shadowColor = 'rgba(255, 255, 255, 0.8)'
+      ctx.shadowColor = 'rgba(255, 255, 255, 0.4)'
       ctx.shadowBlur = state.currentGlow
 
       waves.forEach((w) => {
         ctx.beginPath()
-        ctx.strokeStyle = grad
+        ctx.strokeStyle = '#ffffff'
         ctx.lineWidth = w.width
         ctx.globalAlpha = w.alpha
 

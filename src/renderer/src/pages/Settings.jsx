@@ -21,7 +21,17 @@ import {
   RefreshCw,
   Package,
   Puzzle,
-  AlertTriangle
+  AlertTriangle,
+  Lock,
+  User,
+  ShieldCheck,
+  LogOut,
+  Image as ImageIcon,
+  Folder,
+  FolderPlus,
+  FileText,
+  Edit3,
+  X
 } from 'lucide-react'
 import CustomSelect from '../components/CustomSelect'
 import logoSvg from '../assets/logo.svg'
@@ -37,6 +47,29 @@ const TAGS = [
   { v: '%(resolution)s',     k: 'tagRes' },
   { v: '%(playlist_title)s', k: 'tagPlaylist' },
   { v: '%(playlist_index)s', k: 'tagIndex' }
+]
+
+const GALLERY_TAGS = [
+  { v: '{author}',       k: 'tagAuthorDesc' },
+  { v: '{channel}',      k: 'tagChannelDesc' },
+  { v: '{category}',     k: 'tagCategoryDesc' },
+  { v: '{subcategory}',  k: 'tagSubcategoryDesc' },
+  { v: '{title}',        k: 'tagGalleryTitleDesc' }
+]
+
+const GALLERY_FOLDER_PRESETS = [
+  { id: 'service_author', tpl: '{category}/{author}', labelKey: 'folderPresetServiceAuthor', descKey: 'folderPresetServiceAuthorDesc', icon: Folder },
+  { id: 'author', tpl: '{author}', labelKey: 'folderPresetAuthor', descKey: 'folderPresetAuthorDesc', icon: User },
+  { id: 'service_author_title', tpl: '{category}/{author}/{title}', labelKey: 'folderPresetServiceAuthorTitle', descKey: 'folderPresetServiceAuthorTitleDesc', icon: FolderPlus },
+  { id: 'subcategory', tpl: '{category}/{subcategory}', labelKey: 'folderPresetSubcategory', descKey: 'folderPresetSubcategoryDesc', icon: Layers },
+  { id: 'flat', tpl: '.', labelKey: 'folderPresetFlat', descKey: 'folderPresetFlatDesc', icon: FileText },
+  { id: 'custom', tpl: '', labelKey: 'folderPresetCustom', descKey: 'folderPresetCustomDesc', icon: Edit3 }
+]
+
+const VIDEO_FOLDER_PRESETS = [
+  { id: 'flat', labelKey: 'videoFolderFlat', icon: FileText },
+  { id: 'channel', labelKey: 'videoFolderChannel', icon: User },
+  { id: 'service_channel', labelKey: 'videoFolderServiceChannel', icon: Folder }
 ]
 
 const SPEED_PRESETS = [
@@ -91,7 +124,18 @@ export default function SettingsPage() {
     customUserAgent: '',
     extraArgs: '',
     customYtDlpPath: '',
-    customFfmpegPath: ''
+    customFfmpegPath: '',
+    customGalleryDlPath: '',
+    videoFolderStructure: 'flat',
+    galleryFolderPreset: 'service_author',
+    galleryDirTemplate: '{category}/{author}',
+    galleryFileTemplate: '{category}_{id}_{num}.{extension}',
+    galleryUseArchive: true,
+    galleryUgoiraFormat: 'mp4',
+    galleryWriteMetadata: false,
+    galleryWriteTags: false,
+    galleryZipArchive: false,
+    galleryExtraArgs: ''
   })
   const [saved, setSaved] = useState(false)
   
@@ -99,13 +143,20 @@ export default function SettingsPage() {
   const [binInfo, setBinInfo] = useState(null)
   const [isUpdatingYtDlp, setIsUpdatingYtDlp] = useState(false)
   const [isDownloadingFfmpeg, setIsDownloadingFfmpeg] = useState(false)
+  const [isUpdatingGalleryDl, setIsUpdatingGalleryDl] = useState(false)
   const [updateStatusMsg, setUpdateStatusMsg] = useState(null)
   const [devResetSuccess, setDevResetSuccess] = useState(false)
+
+  // Accounts & Auth state
+  const [accounts, setAccounts] = useState([])
+  const [loadingAccounts, setLoadingAccounts] = useState(false)
+  const [credModal, setCredModal] = useState(null)
+  const [credForm, setCredForm] = useState({})
 
   // App OTA Updater state
   const [updaterState, setUpdaterState] = useState({
     status: 'idle',
-    currentVersion: '1.0.4',
+    currentVersion: '',
     latestVersion: null,
     updateInfo: null,
     progress: null,
@@ -145,6 +196,7 @@ export default function SettingsPage() {
       }
     })
     loadBinInfo()
+    loadAccounts()
 
     window.api.getAppUpdateState?.().then((st) => {
       if (st) setUpdaterState(st)
@@ -260,6 +312,104 @@ export default function SettingsPage() {
     }
   }
 
+  const loadAccounts = async () => {
+    try {
+      setLoadingAccounts(true)
+      const list = await window.api.getAccounts?.()
+      if (list) setAccounts(list)
+    } catch (e) {
+      console.error('Failed to load accounts:', e)
+    } finally {
+      setLoadingAccounts(false)
+    }
+  }
+
+  const handleLoginBrowser = async (serviceId) => {
+    try {
+      await window.api.loginAccountBrowser?.(serviceId)
+      await loadAccounts()
+    } catch (e) {
+      console.error('Browser login error:', e)
+    }
+  }
+
+  const handleLoginOAuth = async (serviceId) => {
+    try {
+      await window.api.loginAccountOAuth?.(serviceId)
+      await loadAccounts()
+    } catch (e) {
+      console.error('OAuth login error:', e)
+    }
+  }
+
+  const handleLogout = async (serviceId) => {
+    try {
+      await window.api.logoutAccount?.(serviceId)
+      await loadAccounts()
+    } catch (e) {
+      console.error('Logout error:', e)
+    }
+  }
+
+  const openCredModal = (account) => {
+    const fields = account.credentialFields && account.credentialFields.length > 0
+      ? account.credentialFields
+      : [
+          { key: 'username', label: 'Username / Email', type: 'text' },
+          { key: 'password', label: 'Password / API Key', type: 'password' }
+        ]
+    const initial = {}
+    fields.forEach((f) => { initial[f.key] = '' })
+    setCredForm(initial)
+    setCredModal({
+      serviceId: account.id,
+      serviceName: account.name,
+      fields
+    })
+  }
+
+  const handleSaveCredentials = async (e) => {
+    if (e && e.preventDefault) e.preventDefault()
+    if (!credModal) return
+    try {
+      await window.api.saveAccountCredentials?.(credModal.serviceId, credForm)
+      setCredModal(null)
+      await loadAccounts()
+    } catch (e) {
+      console.error('Save credentials error:', e)
+    }
+  }
+
+  const pickCustomGalleryDl = async () => {
+    const f = await window.api.selectFile?.([
+      { name: 'Executable', extensions: ['exe', 'bin', ''] },
+      { name: 'All Files', extensions: ['*'] }
+    ])
+    if (f) {
+      set('customGalleryDlPath', f)
+      await window.api.setCustomGalleryDl?.(f)
+      loadBinInfo(true)
+    }
+  }
+
+  const handleUpdateGalleryDl = async () => {
+    setIsUpdatingGalleryDl(true)
+    setUpdateStatusMsg(null)
+    try {
+      const res = await window.api.updateGalleryDl?.()
+      if (res && res.success) {
+        setUpdateStatusMsg({ type: 'success', text: res.message || 'gallery-dl успешно обновлен' })
+        loadBinInfo(true)
+      } else {
+        setUpdateStatusMsg({ type: 'error', text: res?.error || 'Ошибка при обновлении gallery-dl' })
+      }
+    } catch (e) {
+      setUpdateStatusMsg({ type: 'error', text: e.message })
+    } finally {
+      setIsUpdatingGalleryDl(false)
+    }
+  }
+
   const handleResetSettings = async () => {
     if (window.confirm(t('resetConfirm', lang))) {
       const reset = await window.api.resetSettings()
@@ -311,25 +461,65 @@ export default function SettingsPage() {
     set('nameTemplate', (cfg.nameTemplate || '') + tag)
   }
 
-  // Live evaluated filename preview
+  // Live evaluated filename preview for videos
   const livePreview = useMemo(() => {
     const tpl = cfg?.nameTemplate || '%(title)s [%(resolution)s]'
     const ext = cfg?.preferredVideoFormat || 'mp4'
-    let res = tpl
+    const folderMode = cfg?.videoFolderStructure || 'flat'
+    const base = (cfg?.downloadPath || 'Downloads').replace(/\\/g, '/')
+    let prefix = ''
+    if (folderMode === 'channel') {
+      prefix = 'TechChannel/'
+    } else if (folderMode === 'service_channel') {
+      prefix = 'YouTube/TechChannel/'
+    }
+
+    let res = `${prefix}${tpl}`
       .replace(/%\(title\)s/g, 'Sample Video Title')
       .replace(/%\(uploader\)s/g, 'TechChannel')
-      .replace(/%\(upload_date\)s/g, '20260907')
+      .replace(/%\(channel\)s/g, 'TechChannel')
+      .replace(/%\(upload_date\)s/g, '20261025')
       .replace(/%\(id\)s/g, 'dQw4w9WgXcQ')
       .replace(/%\(ext\)s/g, ext)
       .replace(/%\(resolution\)s/g, '1080p')
       .replace(/%\(playlist_title\)s/g, 'Favorite Hits')
       .replace(/%\(playlist_index\)s/g, '01')
+      .replace(/%\(extractor\)s/g, 'YouTube')
     
     if (!res.toLowerCase().endsWith(`.${ext}`)) {
       res = `${res}.${ext}`
     }
-    return res
-  }, [cfg?.nameTemplate, cfg?.preferredVideoFormat])
+    return `${base}/${res}`.replace(/\/+/g, ' / ')
+  }, [cfg?.nameTemplate, cfg?.preferredVideoFormat, cfg?.videoFolderStructure, cfg?.downloadPath])
+
+  // Live evaluated directory & file preview for galleries
+  const galleryLivePreview = useMemo(() => {
+    const tpl = cfg?.galleryDirTemplate ?? '{category}/{author}'
+    const fileTpl = cfg?.galleryFileTemplate || '{category}_{id}_{num}.{extension}'
+    const base = (cfg?.downloadPath || 'Downloads').replace(/\\/g, '/')
+
+    let resolvedDir = ''
+    if (tpl && tpl !== '.' && tpl !== 'flat') {
+      resolvedDir = tpl
+        .replace(/\{category\}/gi, 'reddit')
+        .replace(/\{author\}/gi, 'throw_away_again_1')
+        .replace(/\{uploader\}/gi, 'throw_away_again_1')
+        .replace(/\{channel\}/gi, 'throw_away_again_1')
+        .replace(/\{subcategory\}/gi, 'keyholdercaptions')
+        .replace(/\{title\}/gi, 'Post_Title')
+    }
+
+    const cleanFile = fileTpl
+      .replace(/\{category\}/gi, 'reddit')
+      .replace(/\{id\}/gi, '1xdhnbg')
+      .replace(/\{num\}/gi, '01')
+      .replace(/\{filename\}/gi, 'item_01')
+      .replace(/\{extension\}/gi, 'jpg')
+      .replace(/\{title\}/gi, 'Post_Title')
+
+    const full = resolvedDir ? `${base}/${resolvedDir}/${cleanFile}` : `${base}/${cleanFile}`
+    return full.replace(/\/+/g, ' / ')
+  }, [cfg?.galleryDirTemplate, cfg?.galleryFileTemplate, cfg?.downloadPath])
 
   if (!cfg) {
     return (
@@ -377,11 +567,18 @@ export default function SettingsPage() {
     { value: 'all',  label: t('subsAll', lang) }
   ]
 
+  const UGOIRA_OPTIONS = [
+    { value: 'mp4',  label: 'MP4 Video (H.264 / AAC)' },
+    { value: 'webm', label: 'WebM Video (VP9)' },
+    { value: 'gif',  label: 'GIF Animation' },
+    { value: 'zip',  label: 'Raw ZIP Archive' }
+  ]
+
   const NAV_TABS = [
     { id: 'general',   label: t('catGeneral', lang),   Icon: Sliders },
     { id: 'downloads', label: t('catDownloads', lang), Icon: Download },
     { id: 'formats',   label: t('catFormats', lang),   Icon: Film },
-    { id: 'cookies',   label: t('catCookies', lang),   Icon: Key },
+    { id: 'cookies',   label: t('catAccounts', lang),  Icon: Key },
     { id: 'engine',    label: t('catEngine', lang),    Icon: Cpu },
     { id: 'plugins',   label: t('catPlugins', lang),   Icon: Package },
     { id: 'developer', label: t('catDeveloper', lang), Icon: FileCode },
@@ -642,6 +839,34 @@ export default function SettingsPage() {
                   <span className="control-title">{t('nameTemplateTitle', lang)}</span>
                   <span className="control-desc">{t('nameTemplateDesc', lang)}</span>
                 </div>
+
+                {/* Video Folder Structure Presets */}
+                <div style={{ marginTop: 4, marginBottom: 8 }}>
+                  <span className="tags-label" style={{ marginBottom: 6, display: 'block' }}>{t('videoFolderPresetTitle', lang)}</span>
+                  <div className="folder-preset-cards-grid">
+                    {VIDEO_FOLDER_PRESETS.map((vp) => {
+                      const isActive = (cfg.videoFolderStructure || 'flat') === vp.id
+                      const IconComponent = vp.icon
+                      return (
+                        <button
+                          key={vp.id}
+                          type="button"
+                          className={`folder-preset-card ${isActive ? 'active' : ''}`}
+                          onClick={() => set('videoFolderStructure', vp.id)}
+                        >
+                          <div className="folder-preset-card-header">
+                            <IconComponent size={14} />
+                            <span>{t(vp.labelKey, lang)}</span>
+                          </div>
+                          <span className="folder-preset-card-desc">
+                            {vp.id === 'channel' ? 'Channel / Title.mp4' : vp.id === 'service_channel' ? 'Service / Channel / Title.mp4' : 'Title.mp4'}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
                 <input
                   type="text"
                   className="input input-sm font-mono"
@@ -735,6 +960,167 @@ export default function SettingsPage() {
                   </div>
                 </div>
               </div>
+
+              {/* ── gallery-dl Image & Manga Formats ────────────────── */}
+              <div className="settings-control-group" style={{ marginTop: 24, paddingTop: 16, borderTop: '1px solid var(--border)' }}>
+                <div className="control-group-header">
+                  <span className="control-title">{lang === 'en' ? 'gallery-dl: Image & Manga Formatting' : 'gallery-dl: Настройки галерей, артов и манги'}</span>
+                  <span className="control-desc">{lang === 'en' ? 'Configure directory layout, file templates, and postprocessors' : 'Шаблоны директорий, имена файлов и постпроцессоры'}</span>
+                </div>
+
+                {/* Directory Layout & Folder Presets */}
+                <div className="settings-control-group" style={{ marginTop: 14 }}>
+                  <div className="control-group-header">
+                    <span className="control-title">{t('galleryFolderPresetTitle', lang)}</span>
+                    <span className="control-desc">{t('galleryFolderPresetDesc', lang)}</span>
+                  </div>
+
+                  {/* Folder Preset Cards */}
+                  <div className="folder-preset-cards-grid">
+                    {GALLERY_FOLDER_PRESETS.map((gp) => {
+                      const currentTpl = cfg.galleryDirTemplate ?? '{category}/{author}'
+                      const isActive =
+                        gp.id === 'custom'
+                          ? !GALLERY_FOLDER_PRESETS.filter((p) => p.id !== 'custom').some((p) => p.tpl === currentTpl)
+                          : currentTpl === gp.tpl
+
+                      const IconComp = gp.icon
+                      return (
+                        <button
+                          key={gp.id}
+                          type="button"
+                          className={`folder-preset-card ${isActive ? 'active' : ''}`}
+                          onClick={() => {
+                            if (gp.id !== 'custom') {
+                              set('galleryDirTemplate', gp.tpl)
+                              set('galleryFolderPreset', gp.id)
+                            } else {
+                              set('galleryFolderPreset', 'custom')
+                            }
+                          }}
+                        >
+                          <div className="folder-preset-card-header">
+                            <IconComp size={14} />
+                            <span>{t(gp.labelKey, lang)}</span>
+                          </div>
+                          <span className="folder-preset-card-desc">{t(gp.descKey, lang)}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {/* Template input field */}
+                  <div style={{ marginTop: 10 }}>
+                    <span className="tags-label" style={{ marginBottom: 4, display: 'block' }}>{t('galleryDirTemplateTitle', lang)}</span>
+                    <input
+                      type="text"
+                      className="input input-sm font-mono"
+                      value={cfg.galleryDirTemplate ?? '{category}/{author}'}
+                      onChange={(e) => {
+                        set('galleryDirTemplate', e.target.value)
+                        set('galleryFolderPreset', 'custom')
+                      }}
+                      placeholder="{category}/{author}"
+                    />
+                  </div>
+
+                  {/* Tag chips */}
+                  <div className="tags-block" style={{ marginTop: 6 }}>
+                    <span className="tags-label">{t('insertTagTitle', lang)}</span>
+                    <div className="tags-chips-list">
+                      {GALLERY_TAGS.map(({ v, k }) => (
+                        <button
+                          key={v}
+                          type="button"
+                          className="template-tag-chip"
+                          onClick={() => {
+                            set('galleryDirTemplate', (cfg.galleryDirTemplate || '') + v)
+                            set('galleryFolderPreset', 'custom')
+                          }}
+                        >
+                          <span className="tag-code">{v}</span>
+                          <span className="tag-desc">{t(k, lang)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Live Gallery Path Preview */}
+                  <div className="filename-live-preview-box" style={{ marginTop: 10 }}>
+                    <div className="preview-header">
+                      <Sparkles size={14} className="preview-icon" />
+                      <span>{t('livePreviewTitle', lang)}</span>
+                    </div>
+                    <div className="preview-filename-text font-mono">
+                      {galleryLivePreview}
+                    </div>
+                  </div>
+                </div>
+
+                {/* File Template */}
+                <div className="settings-control-group" style={{ marginTop: 16 }}>
+                  <span className="control-title">{t('galleryFileTemplateTitle', lang)}</span>
+                  <input
+                    type="text"
+                    className="input input-sm font-mono"
+                    value={cfg.galleryFileTemplate || '{category}_{id}_{num}.{extension}'}
+                    onChange={(e) => set('galleryFileTemplate', e.target.value)}
+                  />
+                  <div className="tags-block" style={{ marginTop: 6 }}>
+                    <div className="tags-chips-list">
+                      {['{category}', '{id}', '{num}', '{title}', '{extension}'].map((tg) => (
+                        <button
+                          key={tg}
+                          type="button"
+                          className="template-tag-chip"
+                          onClick={() => set('galleryFileTemplate', (cfg.galleryFileTemplate || '') + tg)}
+                        >
+                          <span className="tag-code">{tg}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Ugoira Format */}
+                <div className="settings-control-group" style={{ marginTop: 12, maxWidth: 360 }}>
+                  <span className="control-title">{t('ugoiraTitle', lang)}</span>
+                  <CustomSelect
+                    value={cfg.galleryUgoiraFormat || 'mp4'}
+                    onChange={(val) => set('galleryUgoiraFormat', val)}
+                    options={UGOIRA_OPTIONS}
+                    icon={Film}
+                  />
+                </div>
+
+                {/* Gallery Toggles */}
+                <div className="toggle-switches-list" style={{ marginTop: 12 }}>
+                  <ToggleSwitch
+                    title={t('optUseArchive', lang)}
+                    desc={lang === 'en' ? 'Keep SQLite index of downloaded image IDs to prevent re-downloading' : 'Вести SQLite архив скачанных ID для защиты от повторной загрузки'}
+                    checked={Boolean(cfg.galleryUseArchive ?? true)}
+                    onChange={(val) => set('galleryUseArchive', val)}
+                  />
+                  <ToggleSwitch
+                    title={t('optWriteTags', lang)}
+                    desc={lang === 'en' ? 'Save tags into separate text files alongside images' : 'Сохранять теги в текстовые файлы рядом с артами'}
+                    checked={Boolean(cfg.galleryWriteTags)}
+                    onChange={(val) => set('galleryWriteTags', val)}
+                  />
+                  <ToggleSwitch
+                    title={t('optWriteJson', lang)}
+                    desc={lang === 'en' ? 'Dump full JSON metadata for each post/artwork' : 'Сохранять полный JSON дамп метаданных'}
+                    checked={Boolean(cfg.galleryWriteMetadata)}
+                    onChange={(val) => set('galleryWriteMetadata', val)}
+                  />
+                  <ToggleSwitch
+                    title={t('galleryFmtZip', lang)}
+                    desc={lang === 'en' ? 'Automatically pack manga chapters and galleries into ZIP archives' : 'Автоматически упаковывать главы манги в ZIP архивы'}
+                    checked={Boolean(cfg.galleryZipArchive)}
+                    onChange={(val) => set('galleryZipArchive', val)}
+                  />
+                </div>
+              </div>
             </div>
           )}
 
@@ -745,64 +1131,189 @@ export default function SettingsPage() {
             <div className="settings-section-card animate-fade">
               <h2 className="section-card-title">
                 <Key size={18} />
-                <span>{t('catCookies', lang)}</span>
+                <span>{t('catAccounts', lang)}</span>
               </h2>
 
-              {/* Browser Cookies */}
+              {/* Account Authorization Hub */}
               <div className="settings-control-group">
                 <div className="control-group-header">
-                  <span className="control-title">{t('cookiesBrowserTitle', lang)}</span>
-                  <span className="control-desc">{t('cookiesBrowserDesc', lang)}</span>
+                  <span className="control-title">{t('accountsTitle', lang)}</span>
+                  <span className="control-desc">{t('accountsSub', lang)}</span>
                 </div>
-                <div style={{ maxWidth: 360 }}>
-                  <CustomSelect
-                    value={cfg.cookiesFromBrowser || ''}
-                    onChange={(val) => set('cookiesFromBrowser', val)}
-                    options={BROWSER_OPTIONS}
-                    icon={Globe}
-                  />
-                </div>
-                {cfg.cookiesFromBrowser && (
-                  <div className="settings-warning-box">
-                    <AlertCircle size={15} />
-                    <span>{t('browserWarning', lang)}</span>
+
+                {loadingAccounts ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '16px 0', color: 'var(--text-sec)' }}>
+                    <RefreshCw size={14} className="spin-anim" />
+                    <span>Loading accounts...</span>
+                  </div>
+                ) : (
+                  <div className="accounts-grid" style={{ marginTop: 12 }}>
+                    {accounts.map((acc) => {
+                      const isAuth = acc.isLoggedIn
+                      const hasBrowser = acc.authTypes?.includes('browser')
+                      const hasOAuth = acc.authTypes?.includes('oauth')
+                      const hasCreds = acc.authTypes?.includes('credentials')
+
+                      return (
+                        <div key={acc.id} className="account-card">
+                          <div className="account-card-header">
+                            <div className="account-card-info">
+                              <span className="account-card-name">{acc.name}</span>
+                              <span className="account-card-cat">{acc.category}</span>
+                            </div>
+                            <span className={`account-status-badge ${isAuth ? 'authorized' : 'unauthorized'}`}>
+                              {isAuth ? <CheckCircle2 size={12} /> : null}
+                              <span>{isAuth ? t('statusAuthorized', lang) : t('statusNotAuthorized', lang)}</span>
+                            </span>
+                          </div>
+
+                          {isAuth && (acc.username || acc.authType) && (
+                            <div className="account-user-line">
+                              <User size={12} style={{ display: 'inline', marginRight: 4 }} />
+                              <span>{acc.username || 'Authorized session'}</span>
+                              {acc.authType && <span style={{ opacity: 0.6, marginLeft: 6 }}>({acc.authType})</span>}
+                            </div>
+                          )}
+
+                          <div className="account-card-actions">
+                            {isAuth ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm danger-btn"
+                                  onClick={() => handleLogout(acc.id)}
+                                >
+                                  <LogOut size={13} />
+                                  <span>{t('btnLogout', lang)}</span>
+                                </button>
+                                {hasBrowser && acc.authType === 'oauth' && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => handleLoginBrowser(acc.id)}
+                                    title={t('browserLoginHint', lang)}
+                                  >
+                                    <Globe size={13} />
+                                    <span>{t('btnLoginBrowser', lang)}</span>
+                                  </button>
+                                )}
+                                {hasCreds && acc.authType === 'oauth' && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => openCredModal(acc)}
+                                    title={t('btnEnterCredentials', lang)}
+                                  >
+                                    <Key size={13} />
+                                    <span>{t('btnEnterCredentials', lang)}</span>
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                {hasBrowser && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => handleLoginBrowser(acc.id)}
+                                    title={t('browserLoginHint', lang)}
+                                  >
+                                    <Globe size={13} />
+                                    <span>{t('btnLoginBrowser', lang)}</span>
+                                  </button>
+                                )}
+                                {hasOAuth && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => handleLoginOAuth(acc.id)}
+                                  >
+                                    <ShieldCheck size={13} />
+                                    <span>{t('btnLoginOAuth', lang)}</span>
+                                  </button>
+                                )}
+                                {hasCreds && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => openCredModal(acc)}
+                                  >
+                                    <Key size={13} />
+                                    <span>{t('btnEnterCredentials', lang)}</span>
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
               </div>
 
-              {/* Custom cookies.txt */}
-              <div className="settings-control-group">
+              {/* yt-dlp Browser & Cookies Section */}
+              <div className="settings-control-group" style={{ marginTop: 24, paddingTop: 16, borderTop: '1px solid var(--border)' }}>
                 <div className="control-group-header">
-                  <span className="control-title">{t('cookiesFileTitle', lang)}</span>
-                  <span className="control-desc">{t('cookiesFileDesc', lang)}</span>
+                  <span className="control-title">{lang === 'en' ? 'yt-dlp Browser & Netscape Cookies' : 'yt-dlp: Извлечение Cookies и Netscape файлы'}</span>
+                  <span className="control-desc">{lang === 'en' ? 'Cookies used for video extractors (YouTube, Twitch, etc.)' : 'Файлы cookie для видеохостингов (YouTube, Twitch, VK и др.)'}</span>
                 </div>
-                <div className="folder-picker-row">
+
+                <div className="settings-control-group" style={{ marginTop: 12 }}>
+                  <div className="control-group-header">
+                    <span className="control-title">{t('cookiesBrowserTitle', lang)}</span>
+                    <span className="control-desc">{t('cookiesBrowserDesc', lang)}</span>
+                  </div>
+                  <div style={{ maxWidth: 360 }}>
+                    <CustomSelect
+                      value={cfg.cookiesFromBrowser || ''}
+                      onChange={(val) => set('cookiesFromBrowser', val)}
+                      options={BROWSER_OPTIONS}
+                      icon={Globe}
+                    />
+                  </div>
+                  {cfg.cookiesFromBrowser && (
+                    <div className="settings-warning-box">
+                      <AlertCircle size={15} />
+                      <span>{t('browserWarning', lang)}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Custom cookies.txt */}
+                <div className="settings-control-group" style={{ marginTop: 12 }}>
+                  <div className="control-group-header">
+                    <span className="control-title">{t('cookiesFileTitle', lang)}</span>
+                    <span className="control-desc">{t('cookiesFileDesc', lang)}</span>
+                  </div>
+                  <div className="folder-picker-row">
+                    <input
+                      type="text"
+                      className="input input-sm font-mono flex-1"
+                      placeholder="C:\path\to\cookies.txt"
+                      value={cfg.cookiesFilePath || ''}
+                      onChange={(e) => set('cookiesFilePath', e.target.value)}
+                    />
+                    <button className="btn btn-secondary" onClick={pickCookiesFile}>
+                      <FolderOpen size={15} />
+                      <span>{t('btnBrowse', lang)}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* User-Agent */}
+                <div className="settings-control-group" style={{ marginTop: 12 }}>
+                  <div className="control-group-header">
+                    <span className="control-title">{t('userAgentTitle', lang)}</span>
+                  </div>
                   <input
                     type="text"
-                    className="input input-sm font-mono flex-1"
-                    placeholder="C:\path\to\cookies.txt"
-                    value={cfg.cookiesFilePath || ''}
-                    onChange={(e) => set('cookiesFilePath', e.target.value)}
+                    className="input input-sm font-mono"
+                    placeholder={t('userAgentPlaceholder', lang)}
+                    value={cfg.customUserAgent || ''}
+                    onChange={(e) => set('customUserAgent', e.target.value)}
                   />
-                  <button className="btn btn-secondary" onClick={pickCookiesFile}>
-                    <FolderOpen size={15} />
-                    <span>{t('btnBrowse', lang)}</span>
-                  </button>
                 </div>
-              </div>
-
-              {/* User-Agent */}
-              <div className="settings-control-group">
-                <div className="control-group-header">
-                  <span className="control-title">{t('userAgentTitle', lang)}</span>
-                </div>
-                <input
-                  type="text"
-                  className="input input-sm font-mono"
-                  placeholder={t('userAgentPlaceholder', lang)}
-                  value={cfg.customUserAgent || ''}
-                  onChange={(e) => set('customUserAgent', e.target.value)}
-                />
               </div>
             </div>
           )}
@@ -906,6 +1417,47 @@ export default function SettingsPage() {
                     </button>
                   </div>
                 </div>
+
+                {/* Card 3: gallery-dl */}
+                <div className="binary-status-card">
+                  <div className="binary-card-head">
+                    <div className="binary-card-icon">
+                      <ImageIcon size={20} />
+                    </div>
+                    <div className="binary-card-info">
+                      <h4 className="binary-card-title">{t('galleryDlEngineTitle', lang)}</h4>
+                      <div className="binary-card-version">
+                        {(binInfo?.gallerydl?.installed || binInfo?.gallerydl?.exists) ? (
+                          <span className="badge-ver success">
+                            ✓ {t('versionFound', lang, { version: binInfo.gallerydl.version || 'Ready' })}
+                          </span>
+                        ) : (
+                          <span className="badge-ver alert">
+                            {t('versionNotFound', lang)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="binary-card-body">
+                    <p className="binary-card-path font-mono" title={binInfo?.gallerydl?.path || ''}>
+                      {binInfo?.gallerydl?.path || 'bundled / default'}
+                    </p>
+                  </div>
+
+                  <div className="binary-card-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleUpdateGalleryDl}
+                      disabled={isUpdatingGalleryDl}
+                    >
+                      <RefreshCw size={13} className={isUpdatingGalleryDl ? 'spin-anim' : ''} />
+                      <span>{isUpdatingGalleryDl ? t('updatingGalleryDl', lang) : t('btnUpdateGalleryDl', lang)}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* Update Feedback Status Toast */}
@@ -949,6 +1501,25 @@ export default function SettingsPage() {
                     onChange={(e) => set('customFfmpegPath', e.target.value)}
                   />
                   <button className="btn btn-secondary" onClick={pickCustomFfmpeg}>
+                    <FolderOpen size={15} />
+                    <span>{t('btnBrowse', lang)}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-control-group">
+                <div className="control-group-header">
+                  <span className="control-title">{t('customGalleryDlTitle', lang)}</span>
+                </div>
+                <div className="folder-picker-row">
+                  <input
+                    type="text"
+                    className="input input-sm font-mono flex-1"
+                    placeholder="C:\tools\gallery-dl.exe"
+                    value={cfg.customGalleryDlPath || ''}
+                    onChange={(e) => set('customGalleryDlPath', e.target.value)}
+                  />
+                  <button className="btn btn-secondary" onClick={pickCustomGalleryDl}>
                     <FolderOpen size={15} />
                     <span>{t('btnBrowse', lang)}</span>
                   </button>
@@ -1072,7 +1643,7 @@ export default function SettingsPage() {
                     <div className="about-ota-headline">
                       <span className="about-ota-title">{t('otaTitle', lang)}</span>
                       <span className="about-ota-pill">
-                        v{updaterState.currentVersion || '1.0.4'}
+                        v{updaterState.currentVersion || '1.1.0'}
                       </span>
                     </div>
                     <span className="about-ota-desc">{t('otaDesc', lang)}</span>
@@ -1270,6 +1841,67 @@ export default function SettingsPage() {
           )}
         </div>
       </div>
+
+      {/* ── Modal Dialog: Credentials ─────────────────────────────── */}
+      {credModal && (
+        <div className="modal-overlay" onClick={() => setCredModal(null)}>
+          <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="modal-title">
+                {t('credentialsModalTitle', lang, { service: credModal.serviceName })}
+              </h3>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setCredModal(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveCredentials} className="modal-body">
+              {credModal.fields.map((f) => (
+                <div key={f.key} className="settings-control-group">
+                  <span className="control-title">{f.label}</span>
+                  {f.type === 'textarea' ? (
+                    <textarea
+                      rows={3}
+                      className="input input-sm font-mono"
+                      style={{ resize: 'vertical', minHeight: '65px' }}
+                      placeholder={f.placeholder || ''}
+                      value={credForm[f.key] || ''}
+                      onChange={(e) => setCredForm((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                      autoFocus={f.key === credModal.fields[0]?.key}
+                      required={f.required !== false}
+                    />
+                  ) : (
+                    <input
+                      type={f.type || 'text'}
+                      className="input input-sm font-mono"
+                      placeholder={f.placeholder || ''}
+                      value={credForm[f.key] || ''}
+                      onChange={(e) => setCredForm((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                      autoFocus={f.key === credModal.fields[0]?.key}
+                      required={f.required !== false && f.key !== 'api_key' && f.key !== 'username' && f.key !== 'password'}
+                    />
+                  )}
+                </div>
+              ))}
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setCredModal(null)}
+                >
+                  {lang === 'en' ? 'Cancel' : 'Отмена'}
+                </button>
+                <button type="submit" className="btn btn-primary btn-sm">
+                  {t('btnSaveCredentials', lang)}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

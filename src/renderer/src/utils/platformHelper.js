@@ -45,6 +45,42 @@ export function detectPlatform(url = '', extractorKey = '') {
   if (lowerUrl.includes('twitter.com') || lowerUrl.includes('x.com') || lowerKey.includes('twitter')) {
     return { name: 'X / Twitter', key: 'twitter', color: '#ffffff', badgeCls: 'plat-twitter' }
   }
+  if (lowerUrl.includes('pixiv.net') || lowerUrl.includes('pximg.net') || lowerKey.includes('pixiv')) {
+    return { name: 'Pixiv', key: 'pixiv', color: '#0096fa', badgeCls: 'plat-pixiv' }
+  }
+  if (lowerUrl.includes('fanbox.cc') || lowerKey.includes('fanbox')) {
+    return { name: 'FANBOX', key: 'fanbox', color: '#f59e0b', badgeCls: 'plat-fanbox' }
+  }
+  if (lowerUrl.includes('patreon.com') || lowerKey.includes('patreon')) {
+    return { name: 'Patreon', key: 'patreon', color: '#ff424d', badgeCls: 'plat-patreon' }
+  }
+  if (lowerUrl.includes('kemono.su') || lowerUrl.includes('coomer.su') || lowerKey.includes('kemono') || lowerKey.includes('coomer')) {
+    return { name: 'Kemono / Coomer', key: 'kemono', color: '#eab308', badgeCls: 'plat-kemono' }
+  }
+  if (lowerUrl.includes('danbooru.donmai.us') || lowerKey.includes('danbooru')) {
+    return { name: 'Danbooru', key: 'danbooru', color: '#3b82f6', badgeCls: 'plat-danbooru' }
+  }
+  if (lowerUrl.includes('gelbooru.com') || lowerKey.includes('gelbooru') || lowerUrl.includes('rule34.xxx')) {
+    return { name: 'Gelbooru / Rule34', key: 'gelbooru', color: '#6366f1', badgeCls: 'plat-gelbooru' }
+  }
+  if (lowerUrl.includes('e621.net') || lowerKey.includes('e621')) {
+    return { name: 'e621', key: 'e621', color: '#025ba7', badgeCls: 'plat-e621' }
+  }
+  if (lowerUrl.includes('deviantart.com') || lowerKey.includes('deviantart')) {
+    return { name: 'DeviantArt', key: 'deviantart', color: '#05cc47', badgeCls: 'plat-deviantart' }
+  }
+  if (lowerUrl.includes('artstation.com') || lowerKey.includes('artstation')) {
+    return { name: 'ArtStation', key: 'artstation', color: '#13aff0', badgeCls: 'plat-artstation' }
+  }
+  if (lowerUrl.includes('mangadex.org') || lowerKey.includes('mangadex')) {
+    return { name: 'MangaDex', key: 'mangadex', color: '#ff6740', badgeCls: 'plat-mangadex' }
+  }
+  if (lowerUrl.includes('exhentai.org') || lowerUrl.includes('e-hentai.org') || lowerKey.includes('exhentai') || lowerKey.includes('ehentai')) {
+    return { name: 'ExHentai', key: 'exhentai', color: '#a855f7', badgeCls: 'plat-exhentai' }
+  }
+  if (lowerUrl.includes('wallhaven.cc') || lowerKey.includes('wallhaven')) {
+    return { name: 'Wallhaven', key: 'wallhaven', color: '#6b7280', badgeCls: 'plat-wallhaven' }
+  }
 
   return {
     name: extractorKey || 'Медиа',

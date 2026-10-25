@@ -47,6 +47,16 @@ export default function App() {
     const unsubProgress = window.api.onProgress?.((data) => {
       useStore.getState().updateTaskProgress(data)
     })
+    const unsubLog = window.api.onAppLog?.((data) => {
+      const prefix = `[Backend ${data.time || ''}]`
+      if (data.level === 'error') {
+        console.error(`%c${prefix}`, 'color: #ff4d4f; font-weight: bold;', data.message)
+      } else if (data.level === 'warn') {
+        console.warn(`%c${prefix}`, 'color: #faad14; font-weight: bold;', data.message)
+      } else {
+        console.log(`%c${prefix}`, 'color: #52c41a; font-weight: bold;', data.message)
+      }
+    })
 
     // ── Robust Multi-Format Global Drag & Drop Handler ─────────
     const extractUrlFromDrag = async (e) => {
@@ -163,6 +173,7 @@ export default function App() {
     return () => {
       unsubTask?.()
       unsubProgress?.()
+      unsubLog?.()
       window.removeEventListener('dragenter', handleDragEnter, true)
       window.removeEventListener('dragover', handleDragOver, true)
       window.removeEventListener('dragleave', handleDragLeave, true)

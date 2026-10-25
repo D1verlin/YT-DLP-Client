@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, shell, session } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
@@ -8,6 +8,8 @@ import { BinaryManager } from './services/binaryManager'
 import { TaskQueue } from './services/taskQueue'
 import { AppUpdateManager } from './services/appUpdater'
 import { PluginManager } from './services/pluginManager'
+import { AccountManager } from './services/accountManager'
+import { GalleryConfigManager } from './services/galleryConfigManager'
 
 // ─── Debug & DevTools Configuration ──────────────────────────────────────────
 // Set OPEN_DEVTOOLS_ON_STARTUP to true to automatically open DevTools when the app starts.
@@ -94,24 +96,52 @@ function createWindow(taskQueue) {
 app.whenReady().then(() => {
   electronApp.setAppUserModelId('com.ytdlp.client')
 
+  // Set up Referer headers for hotlink-protected image providers (Pixiv, Danbooru, Twitter)
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['*://*.pximg.net/*', '*://*.donmai.us/*', '*://*.twimg.com/*', '*://*.cdninstagram.com/*'] },
+    (details, callback) => {
+      const url = details.url
+      const headers = { ...details.requestHeaders }
+
+      if (url.includes('pximg.net')) {
+        headers['Referer'] = 'https://www.pixiv.net/'
+      } else if (url.includes('donmai.us')) {
+        headers['Referer'] = 'https://danbooru.donmai.us/'
+      } else if (url.includes('twimg.com')) {
+        headers['Referer'] = 'https://x.com/'
+      } else if (url.includes('cdninstagram.com')) {
+        headers['Referer'] = 'https://www.instagram.com/'
+      }
+
+      callback({ cancel: false, requestHeaders: headers })
+    }
+  )
+
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
   })
 
   const store = new AppStore()
   const binaryManager = new BinaryManager(store)
-  const taskQueue = new TaskQueue(binaryManager, store)
+  const accountManager = new AccountManager(binaryManager)
+  const galleryConfigManager = new GalleryConfigManager(store, binaryManager, accountManager)
+  const taskQueue = new TaskQueue(binaryManager, store, galleryConfigManager, accountManager)
   const appUpdater = new AppUpdateManager(null, store)
   const pluginManager = new PluginManager()
 
   createWindow(taskQueue)
   appUpdater.setWindow(mainWindow)
 
-  taskQueue.setTaskUpdateCallback((data) => {
-    if (!mainWindow.isDestroyed()) mainWindow.webContents.send('task:update', data)
-  })
-
-  registerIpcHandlers(mainWindow, store, binaryManager, taskQueue, appUpdater, pluginManager)
+  registerIpcHandlers(
+    mainWindow,
+    store,
+    binaryManager,
+    taskQueue,
+    appUpdater,
+    pluginManager,
+    accountManager,
+    galleryConfigManager
+  )
 
   // Background auto-check for updates after app startup
   const settings = store.getSettings()

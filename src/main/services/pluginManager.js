@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { join, dirname, basename } from 'path'
+import { join, sep, dirname, basename } from 'path'
 import {
   existsSync,
   mkdirSync,
@@ -95,7 +95,7 @@ class PluginManager {
     const fullPath = join(this.pluginsDir, name)
 
     // Security: ensure the path stays inside pluginsDir
-    if (!fullPath.startsWith(this.pluginsDir)) {
+    if (!fullPath.startsWith(this.pluginsDir + sep)) {
       return { success: false, error: 'Invalid plugin name' }
     }
 

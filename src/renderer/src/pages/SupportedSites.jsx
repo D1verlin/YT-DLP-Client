@@ -1,10 +1,11 @@
 import { useState, useEffect, useMemo } from 'react'
-import { Search, Globe, AlertTriangle, Key, Info, ExternalLink, X } from 'lucide-react'
+import { Search, Globe, AlertTriangle, Key, Info, ExternalLink, X, Film, Image as ImageIcon } from 'lucide-react'
 import useStore from '../store/useStore'
 import { t } from '../utils/i18n'
 
 export default function SupportedSitesPage() {
   const lang = useStore((s) => s.language)
+  const [engine, setEngine] = useState('ytdlp') // 'ytdlp' | 'gallerydl'
   const [sites, setSites] = useState([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -12,12 +13,17 @@ export default function SupportedSitesPage() {
   const [query, setQuery] = useState('')
   const [filterBroken, setFilterBroken] = useState(false)
   const [filterNetrc, setFilterNetrc] = useState(false)
+  const [filterAuth, setFilterAuth] = useState(false)
 
   useEffect(() => {
     setLoading(true)
     setError(null)
-    window.api.getSupportedSites?.()
-      .then((res) => {
+    const fetchSites = engine === 'ytdlp'
+      ? window.api.getSupportedSites?.()
+      : window.api.getGalleryDlSites?.()
+
+    fetchSites
+      ?.then((res) => {
         if (res?.success) {
           setSites(res.sites || [])
           setTotal(res.total || 0)
@@ -27,7 +33,7 @@ export default function SupportedSitesPage() {
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false))
-  }, [])
+  }, [engine])
 
   const filtered = useMemo(() => {
     let list = sites
@@ -35,13 +41,18 @@ export default function SupportedSitesPage() {
       const q = query.trim().toLowerCase()
       list = list.filter((s) => s.name.toLowerCase().includes(q))
     }
-    if (filterBroken) list = list.filter((s) => s.isBroken)
-    if (filterNetrc) list = list.filter((s) => s.netrc)
+    if (engine === 'ytdlp') {
+      if (filterBroken) list = list.filter((s) => s.isBroken)
+      if (filterNetrc) list = list.filter((s) => s.netrc)
+    } else {
+      if (filterAuth) list = list.filter((s) => s.hasAuth)
+    }
     return list
-  }, [sites, query, filterBroken, filterNetrc])
+  }, [sites, query, filterBroken, filterNetrc, filterAuth, engine])
 
   const brokenCount = useMemo(() => sites.filter((s) => s.isBroken).length, [sites])
   const netrcCount  = useMemo(() => sites.filter((s) => s.netrc).length, [sites])
+  const authCount   = useMemo(() => sites.filter((s) => s.hasAuth).length, [sites])
 
   return (
     <div className="page-content sites-page">
@@ -58,19 +69,66 @@ export default function SupportedSitesPage() {
         )}
       </div>
 
+      {/* ── Engine Switcher (yt-dlp vs gallery-dl) ────────────────────── */}
+      <div className="engine-toggle" style={{ marginBottom: 16 }}>
+        <button
+          type="button"
+          className={`engine-toggle-btn ${engine === 'ytdlp' ? 'active' : ''}`}
+          onClick={() => {
+            if (engine !== 'ytdlp') {
+              setEngine('ytdlp')
+              setQuery('')
+              setFilterBroken(false)
+              setFilterNetrc(false)
+            }
+          }}
+        >
+          <Film size={14} />
+          <span>{t('sitesTabYtdlp', lang)}</span>
+        </button>
+        <button
+          type="button"
+          className={`engine-toggle-btn ${engine === 'gallerydl' ? 'active' : ''}`}
+          onClick={() => {
+            if (engine !== 'gallerydl') {
+              setEngine('gallerydl')
+              setQuery('')
+              setFilterAuth(false)
+            }
+          }}
+        >
+          <ImageIcon size={14} />
+          <span>{t('sitesTabGalleryDl', lang)}</span>
+        </button>
+      </div>
+
       {/* ── Info card ────────────────────────────────────────────────── */}
       <div className="sites-info-card">
         <div className="sites-info-icon">
           <Info size={16} />
         </div>
         <div className="sites-info-text">
-          <span className="sites-info-title">{t('sitesInfoTitle', lang)}</span>
-          <span className="sites-info-desc">{t('sitesInfoDesc', lang)}</span>
+          <span className="sites-info-title">
+            {engine === 'ytdlp'
+              ? t('sitesInfoTitle', lang)
+              : (lang === 'en' ? 'gallery-dl Supported Sites' : 'Поддерживаемые сайты gallery-dl')}
+          </span>
+          <span className="sites-info-desc">
+            {engine === 'ytdlp'
+              ? t('sitesInfoDesc', lang)
+              : (lang === 'en' ? 'gallery-dl extractors for imageboards, manga, art archives, and social galleries' : 'Экстракторы для имиджборд, архивов артов, манги, комиксов и галерей соцсетей')}
+          </span>
         </div>
         <a
           href="#"
           className="sites-info-link"
-          onClick={(e) => { e.preventDefault(); window.api.openExternal('https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md') }}
+          onClick={(e) => {
+            e.preventDefault()
+            const url = engine === 'ytdlp'
+              ? 'https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md'
+              : 'https://github.com/mikf/gallery-dl/blob/master/docs/supportedsites.md'
+            window.api.openExternal?.(url)
+          }}
         >
           <ExternalLink size={13} />
           GitHub
@@ -84,7 +142,7 @@ export default function SupportedSitesPage() {
           <input
             type="text"
             className="sites-search-input"
-            placeholder={t('sitesSearchPlaceholder', lang)}
+            placeholder={t('searchSitesPlaceholder', lang) || t('sitesSearchPlaceholder', lang)}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -96,24 +154,38 @@ export default function SupportedSitesPage() {
         </div>
 
         <div className="sites-filters">
-          <button
-            className={`sites-filter-btn ${filterBroken ? 'is-active-broken' : ''}`}
-            onClick={() => setFilterBroken((v) => !v)}
-            title={t('sitesBroken', lang)}
-          >
-            <AlertTriangle size={13} />
-            <span>{t('sitesBroken', lang)}</span>
-            {!filterBroken && <span className="sites-filter-count">{brokenCount}</span>}
-          </button>
-          <button
-            className={`sites-filter-btn ${filterNetrc ? 'is-active-netrc' : ''}`}
-            onClick={() => setFilterNetrc((v) => !v)}
-            title={t('sitesNetrc', lang)}
-          >
-            <Key size={13} />
-            <span>{t('sitesNetrc', lang)}</span>
-            {!filterNetrc && <span className="sites-filter-count">{netrcCount}</span>}
-          </button>
+          {engine === 'ytdlp' ? (
+            <>
+              <button
+                className={`sites-filter-btn ${filterBroken ? 'is-active-broken' : ''}`}
+                onClick={() => setFilterBroken((v) => !v)}
+                title={t('sitesBroken', lang)}
+              >
+                <AlertTriangle size={13} />
+                <span>{t('sitesBroken', lang)}</span>
+                {!filterBroken && <span className="sites-filter-count">{brokenCount}</span>}
+              </button>
+              <button
+                className={`sites-filter-btn ${filterNetrc ? 'is-active-netrc' : ''}`}
+                onClick={() => setFilterNetrc((v) => !v)}
+                title={t('sitesNetrc', lang)}
+              >
+                <Key size={13} />
+                <span>{t('sitesNetrc', lang)}</span>
+                {!filterNetrc && <span className="sites-filter-count">{netrcCount}</span>}
+              </button>
+            </>
+          ) : (
+            <button
+              className={`sites-filter-btn ${filterAuth ? 'is-active-netrc' : ''}`}
+              onClick={() => setFilterAuth((v) => !v)}
+              title={lang === 'en' ? 'Requires / Supports Auth' : 'Требует / Поддерживает вход'}
+            >
+              <Key size={13} />
+              <span>{lang === 'en' ? 'Auth Supported' : 'С авторизацией'}</span>
+              {!filterAuth && <span className="sites-filter-count">{authCount}</span>}
+            </button>
+          )}
         </div>
       </div>
 
@@ -164,6 +236,12 @@ export default function SupportedSitesPage() {
                   <span className="site-badge site-badge-netrc" title={`netrc: ${site.netrc}`}>
                     <Key size={10} />
                     {t('sitesNetrc', lang)}
+                  </span>
+                )}
+                {site.hasAuth && (
+                  <span className="site-badge site-badge-netrc" title="Supports Account Authorization">
+                    <Key size={10} />
+                    Auth
                   </span>
                 )}
               </div>

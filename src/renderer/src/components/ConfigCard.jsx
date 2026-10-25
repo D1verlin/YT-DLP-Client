@@ -19,7 +19,12 @@ import {
   Check,
   Scissors,
   FileText,
-  Disc
+  Disc,
+  Image,
+  BookOpen,
+  Archive,
+  Sparkles,
+  Package
 } from 'lucide-react'
 import CustomSelect from './CustomSelect'
 import useStore from '../store/useStore'
@@ -68,6 +73,17 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
   const [trimStart, setTrimStart] = useState('00:00')
   const [trimEnd, setTrimEnd] = useState(info.duration ? fmtDuration(info.duration) : '')
   const isPlaylist = Boolean(info.isPlaylist)
+  const isGallery = Boolean(info.isGallery || info.engine === 'gallery-dl')
+
+  // Gallery-specific configuration states
+  const [gallerySaveFmt, setGallerySaveFmt] = useState('folder') // 'folder' | 'cbz' | 'zip'
+  const [ugoiraFmt, setUgoiraFmt] = useState('mp4')
+  const [galleryRange, setGalleryRange] = useState('')
+  const [galleryFilter, setGalleryFilter] = useState('all')
+  const [writeTags, setWriteTags] = useState(false)
+  const [writeDesc, setWriteDesc] = useState(false)
+  const [writeMeta, setWriteMeta] = useState(false)
+  const [useArchive, setUseArchive] = useState(true)
 
   // Playlist item selections (array of 1-based indices)
   const allEntries = useMemo(() => info.entries || [], [info.entries])
@@ -131,11 +147,51 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
     { value: 'all', label: t('subsAll', language) }
   ]
 
+  const galleryFormatOptions = [
+    { value: 'folder', label: t('galleryFmtFolder', language) },
+    { value: 'cbz', label: t('galleryFmtCbz', language) },
+    { value: 'zip', label: t('galleryFmtZip', language) }
+  ]
+
+  const ugoiraOptions = [
+    { value: 'mp4', label: t('ugoiraMp4', language) },
+    { value: 'webm', label: t('ugoiraWebm', language) },
+    { value: 'gif', label: t('ugoiraGif', language) },
+    { value: 'zip', label: t('ugoiraZip', language) }
+  ]
+
+  const galleryFilterOptions = [
+    { value: 'all', label: t('filterAll', language) },
+    { value: 'images', label: t('filterImagesOnly', language) },
+    { value: 'videos', label: t('filterVideosOnly', language) },
+    { value: 'landscape', label: t('filterLandscape', language) }
+  ]
+
   const viewCountStr = formatViews(info.viewCount, language)
   const likeCountStr = formatLikes(info.likeCount)
   const sizeStr = formatBytes(info.filesizeApprox)
 
   const handleDownloadClick = () => {
+    if (isGallery) {
+      let filterExpr = undefined
+      if (galleryFilter === 'images') filterExpr = 'extension in ("jpg", "png", "gif", "webp", "avif")'
+      else if (galleryFilter === 'videos') filterExpr = 'extension in ("mp4", "webm", "mkv", "mov")'
+      else if (galleryFilter === 'landscape') filterExpr = 'width >= 1920 and width > height'
+
+      return onAdd({
+        engine: 'gallery-dl',
+        packArchive: gallerySaveFmt !== 'folder' ? gallerySaveFmt : undefined,
+        ugoiraFormat: ugoiraFmt,
+        range: galleryRange.trim() || undefined,
+        filter: filterExpr,
+        writeTags,
+        writeDescription: writeDesc,
+        writeMetadata: writeMeta,
+        useArchive,
+        galleryCount: info.galleryCount || info.previewItems?.length
+      })
+    }
+
     let timeRange = null
     if (isTrimming && trimStart.trim() && trimEnd.trim()) {
       timeRange = `*${trimStart.trim()}-${trimEnd.trim()}`
@@ -202,17 +258,19 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
         </button>
 
         <div className="config-header-badges">
-          {info.platform && (
+          {(info.platform || info.category) && (
             <span className="config-platform-pill">
-              {info.platform}
+              {info.category ? info.category.toUpperCase() : info.platform}
             </span>
           )}
           <span className="config-status-badge">
-            {isPlaylist ? <ListVideo size={13} /> : <Film size={13} />}
+            {isGallery ? <Image size={13} /> : (isPlaylist ? <ListVideo size={13} /> : <Film size={13} />)}
             <span>
-              {isPlaylist
-                ? t('playlistBadgeCount', language, { count: info.playlistCount })
-                : t('readyToDownload', language)}
+              {isGallery
+                ? (info.isManga ? t('mangaBadge', language) : t('galleryBadge', language))
+                : (isPlaylist
+                  ? t('playlistBadgeCount', language, { count: info.playlistCount })
+                  : t('readyToDownload', language))}
             </span>
           </span>
         </div>
@@ -372,8 +430,35 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
         </div>
       )}
 
-      {/* ── TIME TRIMMING SECTION (SINGLE MEDIA) ─────────────── */}
-      {!isPlaylist && (
+      {/* ── GALLERY PREVIEW GRID (IF GALLERY-DL) ───────────── */}
+      {isGallery && info.previewItems && info.previewItems.length > 0 && (
+        <div className="gallery-preview-container" style={{ margin: '0 20px 16px' }}>
+          <div className="gallery-preview-header">
+            <span className="gallery-preview-count">
+              <Image size={15} />
+              <span>{info.previewItems.length} {t('galleryItemsCount', language)}</span>
+            </span>
+            {info.hasUgoira && (
+              <span className="badge-ver success" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Sparkles size={11} /> Ugoira
+              </span>
+            )}
+          </div>
+          <div className="gallery-preview-grid">
+            {info.previewItems.map((item, idx) => (
+              <div key={idx} className="gallery-preview-thumb-wrap">
+                <img src={item.thumbnail || item.url} alt="" loading="lazy" />
+                <span className="gallery-preview-badge">
+                  {item.width && item.height ? `${item.width}×${item.height}` : (item.extension || 'img').toUpperCase()}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ── TIME TRIMMING SECTION (SINGLE VIDEO ONLY) ────────── */}
+      {!isPlaylist && !isGallery && (
         <div className="config-trim-section" style={{ margin: '0 20px 14px', padding: '10px 14px', background: 'rgba(255,255,255,0.03)', borderRadius: 8, border: '1px solid rgba(255,255,255,0.06)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>
@@ -419,82 +504,185 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
 
       {/* ── CONFIGURATION & ACTION BAR ──────────────────────── */}
       <div className="config-action-strip">
-        <div className="config-selects-row" style={{ flexWrap: 'wrap' }}>
-          <div className="config-select-col">
-            <label className="config-field-label">{t('fieldFormat', language)}</label>
-            <CustomSelect
-              value={format}
-              onChange={setFormat}
-              options={formatOptions}
-              icon={format === 'video' ? Video : Music}
-            />
+        {isGallery ? (
+          /* ── GALLERY CONTROLS ──────────────────────────────── */
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%' }}>
+            <div className="config-selects-row" style={{ flexWrap: 'wrap' }}>
+              <div className="config-select-col">
+                <label className="config-field-label">{t('gallerySaveFormat', language)}</label>
+                <CustomSelect
+                  value={gallerySaveFmt}
+                  onChange={setGallerySaveFmt}
+                  options={galleryFormatOptions}
+                  icon={Package}
+                />
+              </div>
+
+              {(info.hasUgoira || info.category === 'pixiv') && (
+                <div className="config-select-col">
+                  <label className="config-field-label">{t('ugoiraTitle', language)}</label>
+                  <CustomSelect
+                    value={ugoiraFmt}
+                    onChange={setUgoiraFmt}
+                    options={ugoiraOptions}
+                    icon={Sparkles}
+                  />
+                </div>
+              )}
+
+              <div className="config-select-col">
+                <label className="config-field-label">{t('galleryFilter', language)}</label>
+                <CustomSelect
+                  value={galleryFilter}
+                  onChange={setGalleryFilter}
+                  options={galleryFilterOptions}
+                  icon={Film}
+                />
+              </div>
+
+              <div className="config-select-col" style={{ minWidth: 160 }}>
+                <label className="config-field-label">{t('galleryRange', language)}</label>
+                <input
+                  type="text"
+                  className="input input-sm font-mono"
+                  placeholder={t('galleryRangePlaceholder', language)}
+                  value={galleryRange}
+                  onChange={(e) => setGalleryRange(e.target.value)}
+                  style={{ height: 38 }}
+                />
+              </div>
+            </div>
+
+            {/* Checkboxes Row */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap', padding: '0 4px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', fontSize: 12.5, color: 'var(--text-sec)' }}>
+                <input
+                  type="checkbox"
+                  checked={writeTags}
+                  onChange={(e) => setWriteTags(e.target.checked)}
+                />
+                <span>{t('optWriteTags', language)}</span>
+              </label>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', fontSize: 12.5, color: 'var(--text-sec)' }}>
+                <input
+                  type="checkbox"
+                  checked={writeDesc}
+                  onChange={(e) => setWriteDesc(e.target.checked)}
+                />
+                <span>{t('optWriteDesc', language)}</span>
+              </label>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', fontSize: 12.5, color: 'var(--text-sec)' }}>
+                <input
+                  type="checkbox"
+                  checked={writeMeta}
+                  onChange={(e) => setWriteMeta(e.target.checked)}
+                />
+                <span>{t('optWriteJson', language)}</span>
+              </label>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', fontSize: 12.5, color: 'var(--text-sec)' }}>
+                <input
+                  type="checkbox"
+                  checked={useArchive}
+                  onChange={(e) => setUseArchive(e.target.checked)}
+                />
+                <span>{t('optUseArchive', language)}</span>
+              </label>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-primary config-main-download-btn"
+              onClick={handleDownloadClick}
+              style={{ alignSelf: 'flex-start', marginTop: 4 }}
+            >
+              <Download size={18} />
+              <span>{t('btnDownloadGallery', language)}</span>
+            </button>
           </div>
+        ) : (
+          /* ── VIDEO / AUDIO CONTROLS ────────────────────────── */
+          <>
+            <div className="config-selects-row" style={{ flexWrap: 'wrap' }}>
+              <div className="config-select-col">
+                <label className="config-field-label">{t('fieldFormat', language)}</label>
+                <CustomSelect
+                  value={format}
+                  onChange={setFormat}
+                  options={formatOptions}
+                  icon={format === 'video' ? Video : Music}
+                />
+              </div>
 
-          {format === 'video' && (
-            <div className="config-select-col">
-              <label className="config-field-label">{t('fieldQuality', language)}</label>
-              <CustomSelect
-                value={quality}
-                onChange={setQuality}
-                options={qualityOptions}
-              />
+              {format === 'video' && (
+                <div className="config-select-col">
+                  <label className="config-field-label">{t('fieldQuality', language)}</label>
+                  <CustomSelect
+                    value={quality}
+                    onChange={setQuality}
+                    options={qualityOptions}
+                  />
+                </div>
+              )}
+
+              {format === 'video' && (
+                <div className="config-select-col">
+                  <label className="config-field-label">{t('fieldVideoCodec', language)}</label>
+                  <CustomSelect
+                    value={videoCodec}
+                    onChange={setVideoCodec}
+                    options={codecOptions}
+                    icon={Film}
+                  />
+                </div>
+              )}
+
+              {format === 'audio' && (
+                <div className="config-select-col">
+                  <label className="config-field-label">{t('fieldAudioBitrate', language)}</label>
+                  <CustomSelect
+                    value={audioBitrate}
+                    onChange={setAudioBitrate}
+                    options={bitrateOptions}
+                    icon={Disc}
+                  />
+                </div>
+              )}
+
+              {format === 'video' && (
+                <div className="config-select-col">
+                  <label className="config-field-label">{t('fieldSubtitles', language)}</label>
+                  <CustomSelect
+                    value={subtitles}
+                    onChange={setSubtitles}
+                    options={subtitleOptions}
+                    icon={FileText}
+                  />
+                </div>
+              )}
             </div>
-          )}
 
-          {format === 'video' && (
-            <div className="config-select-col">
-              <label className="config-field-label">{t('fieldVideoCodec', language)}</label>
-              <CustomSelect
-                value={videoCodec}
-                onChange={setVideoCodec}
-                options={codecOptions}
-                icon={Film}
-              />
-            </div>
-          )}
-
-          {format === 'audio' && (
-            <div className="config-select-col">
-              <label className="config-field-label">{t('fieldAudioBitrate', language)}</label>
-              <CustomSelect
-                value={audioBitrate}
-                onChange={setAudioBitrate}
-                options={bitrateOptions}
-                icon={Disc}
-              />
-            </div>
-          )}
-
-          {format === 'video' && (
-            <div className="config-select-col">
-              <label className="config-field-label">{t('fieldSubtitles', language)}</label>
-              <CustomSelect
-                value={subtitles}
-                onChange={setSubtitles}
-                options={subtitleOptions}
-                icon={FileText}
-              />
-            </div>
-          )}
-        </div>
-
-        <button
-          type="button"
-          className="btn btn-primary config-main-download-btn"
-          onClick={handleDownloadClick}
-          disabled={isPlaylist && selectedIndices.length === 0}
-        >
-          <Download size={18} />
-          <span>
-            {isPlaylist
-              ? selectedIndices.length === allEntries.length
-                ? t('btnDownloadAllPlaylist', language, { count: allEntries.length })
-                : t('btnDownloadSelectedPlaylist', language, { selected: selectedIndices.length, total: allEntries.length })
-              : format === 'video'
-                ? t('btnDownloadVideo', language)
-                : t('btnDownloadAudio', language)}
-          </span>
-        </button>
+            <button
+              type="button"
+              className="btn btn-primary config-main-download-btn"
+              onClick={handleDownloadClick}
+              disabled={isPlaylist && selectedIndices.length === 0}
+            >
+              <Download size={18} />
+              <span>
+                {isPlaylist
+                  ? selectedIndices.length === allEntries.length
+                    ? t('btnDownloadAllPlaylist', language, { count: allEntries.length })
+                    : t('btnDownloadSelectedPlaylist', language, { selected: selectedIndices.length, total: allEntries.length })
+                  : format === 'video'
+                    ? t('btnDownloadVideo', language)
+                    : t('btnDownloadAudio', language)}
+              </span>
+            </button>
+          </>
+        )}
       </div>
     </div>
   )

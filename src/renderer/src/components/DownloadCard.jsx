@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useMemo } from 'react'
 import {
   Play,
   X,
@@ -24,7 +24,8 @@ import {
   ListVideo,
   ChevronDown,
   Search,
-  Loader2
+  Loader2,
+  Image
 } from 'lucide-react'
 import { detectPlatform, formatSpeed, formatSize, formatDuration } from '../utils/platformHelper'
 import useStore from '../store/useStore'
@@ -90,8 +91,15 @@ export default function DownloadCard({ task }) {
   const [showTracks, setShowTracks] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
 
-  const isPlaylist = Boolean(task.config?.isPlaylist || task.playlistTotal || (task.entries && task.entries.length > 0))
-  const entries = Array.isArray(task.entries) ? task.entries : []
+  const isGallery = Boolean(task.engine === 'gallery-dl' || task.config?.engine === 'gallery-dl')
+  const isPlaylist = !isGallery && Boolean(task.config?.isPlaylist || task.playlistTotal || (task.entries && task.entries.length > 0))
+  const rawEntries = Array.isArray(task.entries) ? task.entries : []
+  const entries = useMemo(() => {
+    if (isGallery && task.galleryTotal && rawEntries.length > task.galleryTotal) {
+      return rawEntries.slice(0, task.galleryTotal)
+    }
+    return rawEntries
+  }, [isGallery, task.galleryTotal, rawEntries])
   const hasEntries = entries.length > 0
   const isAudioOnly = task.config?.format === 'audio'
   const isMerging = task.streamLabel === 'Объединение...' || task.streamLabel === 'Merging...'
@@ -120,13 +128,15 @@ export default function DownloadCard({ task }) {
   const platform = detectPlatform(task.url, task.config?.platform)
 
   // Quality badge text
-  const qualityText = isAudioOnly
-    ? (lang === 'en' ? 'MP3 Audio' : 'MP3 Аудио')
-    : task.config?.quality === 'best'
-      ? (lang === 'en' ? 'MP4 Best' : 'MP4 Лучшее')
-      : task.config?.quality
-        ? `MP4 ${task.config.quality}p`
-        : (lang === 'en' ? 'MP4 Video' : 'MP4 Видео')
+  const qualityText = isGallery
+    ? (task.config?.packArchive ? task.config.packArchive.toUpperCase() : 'GALLERY')
+    : isAudioOnly
+      ? (lang === 'en' ? 'MP3 Audio' : 'MP3 Аудио')
+      : task.config?.quality === 'best'
+        ? (lang === 'en' ? 'MP4 Best' : 'MP4 Лучшее')
+        : task.config?.quality
+          ? `MP4 ${task.config.quality}p`
+          : (lang === 'en' ? 'MP4 Video' : 'MP4 Видео')
 
   // Action handlers with error handling
   const handleOpenFile = async () => {
@@ -198,7 +208,12 @@ export default function DownloadCard({ task }) {
 
             {/* Media type overlay badge */}
             <div className="task-poster-badge">
-              {isPlaylist ? (
+              {isGallery ? (
+                <span className="task-mini-pill playlist" style={{ background: '#262626', color: '#fff', border: '1px solid rgba(255, 255, 255, 0.15)' }}>
+                  <Image size={10} />
+                  <span>{task.galleryTotal || entries.length} {lang === 'en' ? 'files' : 'файлов'}</span>
+                </span>
+              ) : isPlaylist ? (
                 <span className="task-mini-pill playlist">
                   <Layers size={10} />
                   {hasEntries
@@ -241,9 +256,24 @@ export default function DownloadCard({ task }) {
 
                 {/* Quality / Format chip */}
                 <span className="task-chip format">
-                  {isAudioOnly ? <Music size={11} /> : <Film size={11} />}
+                  {isGallery ? <Image size={11} /> : (isAudioOnly ? <Music size={11} /> : <Film size={11} />)}
                   {qualityText}
                 </span>
+
+                {isGallery && (
+                  <span className="task-chip">
+                    gallery-dl
+                  </span>
+                )}
+
+                {isGallery && (
+                  <span className="task-chip">
+                    <Image size={11} />
+                    <span>
+                      {task.galleryDownloaded || completedUnits || 0} / {task.galleryTotal || entries.length} {lang === 'en' ? 'files' : 'файлов'}
+                    </span>
+                  </span>
+                )}
 
                 {/* Video Codec / Audio Bitrate chips */}
                 {task.config?.videoCodec && task.config.videoCodec !== 'default' && (
@@ -263,6 +293,23 @@ export default function DownloadCard({ task }) {
                     <Scissors size={11} />
                     {task.config.timeRange}
                   </span>
+                )}
+
+                {/* Gallery Badges & Files Toggle */}
+                {isGallery && hasEntries && (
+                  <button
+                    type="button"
+                    className={`playlist-tracks-toggle-btn ${showTracks ? 'active' : ''}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setShowTracks((prev) => !prev)
+                    }}
+                    title={showTracks ? (lang === 'en' ? 'Hide files' : 'Скрыть файлы') : (lang === 'en' ? `Show files (${entries.length})` : `Показать файлы (${entries.length})`)}
+                  >
+                    <Image size={12} />
+                    <span>{showTracks ? (lang === 'en' ? 'Hide files' : 'Скрыть файлы') : (lang === 'en' ? `Показать файлы (${entries.length})` : `Показать файлы (${entries.length})`)}</span>
+                    <ChevronDown size={12} className={`toggle-chevron ${showTracks ? 'rotated' : ''}`} />
+                  </button>
                 )}
 
                 {/* Playlist Badges & Counter */}
