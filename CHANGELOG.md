@@ -1,5 +1,17 @@
 # 📋 История изменений (Changelog)
 
+## [1.1.1] — 2026-11-06
+
+### 🐛 Исправления и улучшения (Bug Fixes & Improvements)
+- **Исправление ошибки анализа YouTube («The page needs to be reloaded»)**:
+  - Функция анализа ссылок `analyzeWithYtDlp` теперь корректно передаёт дополнительные аргументы (`settings.extraArgs`), сетевые настройки (`proxy`, `socketTimeout`) и пользовательский `User-Agent`.
+  - Благодаря передаче `--js-runtimes node` yt-dlp успешно решает JavaScript-челленджи (`n`-sig) веб-плеера YouTube при использовании cookies.
+  - Добавлена понятная локализованная подсказка в UI при возникновении антибот-проверки YouTube.
+- **Безопасная обработка путей к файлам Cookies**:
+  - Добавлена проверка существования файла cookies (`existsSync`) в `analyzeWithYtDlp` и `TaskQueue` во избежание сбоев при удалении или перемещении файла.
+- **Поддержка дополнительных аргументов в gallery-dl**:
+  - Добавлена передача `settings.galleryExtraArgs` в функцию анализа галерей `analyzeWithGalleryDl`.
+
 ## [1.1.0] — 2026-10-25
 
 ### 🚀 Архитектура Dual-Engine: Интеграция gallery-dl

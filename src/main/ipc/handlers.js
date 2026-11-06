@@ -167,7 +167,7 @@ function registerIpcHandlers(
 
     if (route === 'gallery-dl' || route === 'cascade-gallery-first') {
       logToApp(mainWindow, 'info', '[Analyze] Analyzing with gallery-dl...')
-      const gdlRes = await analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountManager, mainWindow)
+      const gdlRes = await analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountManager, mainWindow, store)
       if (gdlRes.success) {
         logToApp(mainWindow, 'info', `[Analyze] gallery-dl analysis succeeded: "${gdlRes.data?.title}"`)
         return gdlRes
@@ -192,7 +192,7 @@ function registerIpcHandlers(
     // Fallback to gallery-dl if auto or cascade
     if (route === 'auto' || route === 'cascade-ytdlp-first') {
       logToApp(mainWindow, 'info', '[Analyze] Cascading to gallery-dl...')
-      const gdlRes = await analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountManager, mainWindow)
+      const gdlRes = await analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountManager, mainWindow, store)
       if (gdlRes.success) {
         logToApp(mainWindow, 'info', `[Analyze] gallery-dl fallback succeeded: "${gdlRes.data?.title}"`)
         return gdlRes
@@ -549,7 +549,9 @@ function analyzeWithYtDlp(url, binaryManager, store, pluginManager, accountManag
     if (settings.cookiesFromBrowser && settings.cookiesFromBrowser.trim()) {
       args.push('--cookies-from-browser', settings.cookiesFromBrowser.trim())
     } else if (settings.cookiesFilePath && settings.cookiesFilePath.trim()) {
-      args.push('--cookies', settings.cookiesFilePath.trim())
+      if (existsSync(settings.cookiesFilePath.trim())) {
+        args.push('--cookies', settings.cookiesFilePath.trim())
+      }
     } else if (accountManager) {
       const u = url.toLowerCase()
       let cPath = null
@@ -571,6 +573,20 @@ function analyzeWithYtDlp(url, binaryManager, store, pluginManager, accountManag
         }
       } catch {
         // ignore
+      }
+    }
+
+    // Network & Connection Settings
+    if (settings.proxy) args.push('--proxy', settings.proxy)
+    if (settings.socketTimeout) args.push('--socket-timeout', String(settings.socketTimeout))
+    if (settings.customUserAgent) args.push('--user-agent', settings.customUserAgent)
+
+    // Custom extra arguments (e.g. --js-runtimes node, etc.)
+    if (settings.extraArgs && settings.extraArgs.trim()) {
+      const extraParts = settings.extraArgs.trim().match(/(?:[^\s"]+|"[^"]*")+/g) || []
+      for (const part of extraParts) {
+        const clean = part.replace(/^"|"$/g, '')
+        if (clean) args.push(clean)
       }
     }
 
@@ -604,6 +620,9 @@ function analyzeWithYtDlp(url, binaryManager, store, pluginManager, accountManag
           ) {
             cleanErr =
               'Требуется авторизация в аккаунте (контент 18+ / NSFW заблокирован без входа). Войдите в Reddit во вкладке «Настройки -> Аккаунты и Вход» или выберите браузер во вкладке «Настройки -> Cookies».'
+          } else if (cleanErr.includes('The page needs to be reloaded')) {
+            cleanErr =
+              'YouTube требует перезагрузки страницы или антибот-проверку (The page needs to be reloaded). Это происходит при устаревших Cookies или отсутствии JS-рантайма. Попробуйте обновить файл cookies, отключить cookies в Настройках или добавить «--js-runtimes node» в Дополнительные аргументы.'
           }
           resolveResult({ success: false, error: cleanErr })
           return
@@ -708,7 +727,7 @@ function analyzeWithYtDlp(url, binaryManager, store, pluginManager, accountManag
   })
 }
 
-function analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountManager, mainWindow) {
+function analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountManager, mainWindow, store) {
   return new Promise((resolveResult) => {
     const galleryDlPath = binaryManager.getGalleryDlPath()
     if (!existsSync(galleryDlPath)) {
@@ -719,7 +738,18 @@ function analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountM
     const configPath = galleryConfigManager ? galleryConfigManager.generateConfig() : null
     const args = []
     if (configPath) args.push('--config', configPath)
-    args.push('--dump-json', '--range', '1-40', url.trim())
+    args.push('--dump-json', '--range', '1-40')
+
+    const settings = store ? store.getSettings() : galleryConfigManager?.store?.getSettings() || {}
+    if (settings.galleryExtraArgs && settings.galleryExtraArgs.trim()) {
+      const extraParts = settings.galleryExtraArgs.trim().match(/(?:[^\s"]+|"[^"]*")+/g) || []
+      for (const part of extraParts) {
+        const clean = part.replace(/^"|"$/g, '')
+        if (clean) args.push(clean)
+      }
+    }
+
+    args.push(url.trim())
 
     logToApp(mainWindow, 'info', `[gallery-dl] Running: "${galleryDlPath}" ${args.join(' ')}`)
 

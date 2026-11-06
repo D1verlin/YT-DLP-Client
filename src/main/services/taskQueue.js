@@ -840,7 +840,9 @@ class TaskQueue {
     if (settings.cookiesFromBrowser && settings.cookiesFromBrowser.trim()) {
       args.push('--cookies-from-browser', settings.cookiesFromBrowser.trim())
     } else if (settings.cookiesFilePath && settings.cookiesFilePath.trim()) {
-      args.push('--cookies', settings.cookiesFilePath.trim())
+      if (existsSync(settings.cookiesFilePath.trim())) {
+        args.push('--cookies', settings.cookiesFilePath.trim())
+      }
     } else if (this.accountManager) {
       const u = (task.url || '').toLowerCase()
       let cPath = null
