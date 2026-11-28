@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session, safeStorage } from 'electron'
+import { app, shell, safeStorage } from 'electron'
 import { join } from 'path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'fs'
 import { spawn } from 'child_process'
@@ -15,6 +15,10 @@ export const SUPPORTED_SERVICES = {
     domain: '.pixiv.net',
     loginUrl: 'https://accounts.pixiv.net/login',
     authTypes: ['browser', 'oauth', 'credentials'],
+    credentialFields: [
+      { key: 'cookie', label: 'Cookie PHPSESSID (или весь Netscape cookie)', type: 'textarea', placeholder: 'Вставьте PHPSESSID или текст файла cookies.txt' },
+      { key: 'username', label: 'Имя пользователя (опционально)', type: 'text' }
+    ],
     targetCookies: ['PHPSESSID'],
     requiresReferer: true
   },
@@ -69,7 +73,10 @@ export const SUPPORTED_SERVICES = {
     domain: '.fanbox.cc',
     fallbackDomains: ['.pixiv.net'],
     loginUrl: 'https://fanbox.cc/auth/login',
-    authTypes: ['browser'],
+    authTypes: ['browser', 'credentials'],
+    credentialFields: [
+      { key: 'cookie', label: 'Cookie FANBOXSESSID (или весь Netscape cookie)', type: 'textarea', placeholder: 'Вставьте FANBOXSESSID или текст файла cookies.txt' }
+    ],
     targetCookies: ['FANBOXSESSID', 'PHPSESSID']
   },
   kemono: {
@@ -81,6 +88,9 @@ export const SUPPORTED_SERVICES = {
     fallbackDomains: ['.coomer.su'],
     loginUrl: 'https://kemono.su/account/login',
     authTypes: ['browser', 'credentials'],
+    credentialFields: [
+      { key: 'cookie', label: 'Cookie session (или весь Netscape cookie)', type: 'textarea', placeholder: 'Вставьте session или текст файла cookies.txt' }
+    ],
     targetCookies: ['session']
   },
   danbooru: {
@@ -168,7 +178,10 @@ export const SUPPORTED_SERVICES = {
     domain: '.exhentai.org',
     fallbackDomains: ['.e-hentai.org'],
     loginUrl: 'https://e-hentai.org/bounce_login.php',
-    authTypes: ['browser'],
+    authTypes: ['browser', 'credentials'],
+    credentialFields: [
+      { key: 'cookie', label: 'Cookies (Netscape cookies.txt)', type: 'textarea', placeholder: 'Вставьте содержимое cookies.txt' }
+    ],
     targetCookies: ['ipb_member_id', 'ipb_pass_hash', 'igneous']
   },
   furaffinity: {
@@ -178,7 +191,10 @@ export const SUPPORTED_SERVICES = {
     icon: 'Users',
     domain: '.furaffinity.net',
     loginUrl: 'https://www.furaffinity.net/login/',
-    authTypes: ['browser'],
+    authTypes: ['browser', 'credentials'],
+    credentialFields: [
+      { key: 'cookie', label: 'Cookies a/b (или Netscape cookies.txt)', type: 'textarea', placeholder: 'Вставьте содержимое cookies.txt' }
+    ],
     targetCookies: ['a', 'b']
   }
 }
@@ -273,11 +289,13 @@ export class AccountManager {
         name: def.name,
         category: def.category,
         icon: def.icon,
+        loginUrl: def.loginUrl || null,
         authTypes: def.authTypes,
         credentialFields: def.credentialFields || [],
         isLoggedIn,
         username: st.username || cred.username || cred.user_id || null,
-        authType: st.authType || (hasCookieFile ? 'browser' : (hasCreds ? 'credentials' : null)),
+        authType: st.authType || (hasCookieFile ? 'cookies' : (hasCreds ? 'credentials' : null)),
+        browser: st.browser || null,
         lastLogin: st.lastLogin || null,
         cookieFileExists: hasCookieFile
       }
@@ -287,6 +305,15 @@ export class AccountManager {
   getCookiesPath(serviceId) {
     const file = join(this.cookiesDir, `${serviceId}.txt`)
     return existsSync(file) ? file : null
+  }
+
+  getBrowserSource(serviceId) {
+    const statuses = this._readStatus()
+    const st = statuses[serviceId]
+    if (st && st.authType === 'browser' && st.browser) {
+      return st.browser
+    }
+    return null
   }
 
   getCredentials(serviceId) {
@@ -388,183 +415,75 @@ export class AccountManager {
     return { success: true }
   }
 
-  // ─── Browser Login with Persistent Partition ────────────────────────────────
-  async loginBrowser(serviceId, parentWindow) {
+  // ─── External Default Browser Login & Session Binding ──────────────────────
+  async openExternalLogin(serviceId) {
     const def = SUPPORTED_SERVICES[serviceId]
     if (!def || !def.loginUrl) {
-      return { success: false, error: 'Service does not support browser login' }
+      return { success: false, error: 'Service does not have a web login URL' }
     }
-
-    const authPartition = `persist:gallery_auth_${serviceId}`
-    const authSession = session.fromPartition(authPartition)
-
-    const CHROME_UA =
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-    authSession.setUserAgent(CHROME_UA)
-
-    // Pixiv PKCE code verifier and challenge setup
-    let pixivCodeVerifier = null
-    let loginSuccessResult = null
-
-    return new Promise((resolve) => {
-      let isResolved = false
-      let showTimer = null
-      let cookieInterval = null
-
-      const authWin = new BrowserWindow({
-        width: 580,
-        height: 760,
-        minWidth: 450,
-        minHeight: 600,
-        title: `Вход - ${def.name}`,
-        backgroundColor: '#1a1a1b',
-        autoHideMenuBar: true,
-        show: false,
-        webPreferences: {
-          partition: authPartition,
-          nodeIntegration: false,
-          contextIsolation: true,
-          sandbox: false,
-          webSecurity: true
-        }
-      })
-
-      authWin.webContents.setUserAgent(CHROME_UA)
-
-      authWin.once('ready-to-show', () => {
-        authWin.show()
-        authWin.focus()
-      })
-
-      showTimer = setTimeout(() => {
-        if (!authWin.isDestroyed() && !authWin.isVisible()) {
-          authWin.show()
-          authWin.focus()
-        }
-      }, 1500)
-
-      const finish = async (success, payload = {}) => {
-        if (isResolved) return
-        isResolved = true
-        if (showTimer) clearTimeout(showTimer)
-        if (cookieInterval) clearInterval(cookieInterval)
-        authSession.cookies.removeListener('changed', cookieListener)
-        if (!authWin.isDestroyed()) {
-          authWin.close()
-        }
-        resolve({ success, ...payload })
-      }
-
-      // Check cookies helper
-      const checkTargetCookies = async () => {
-        try {
-          const domains = [def.domain, ...(def.fallbackDomains || [])]
-          const allCookies = []
-
-          for (const d of domains) {
-            const domainCookies = await authSession.cookies.get({ domain: d.replace(/^\./, '') })
-            allCookies.push(...domainCookies)
-          }
-
-          if (def.targetCookies && def.targetCookies.length > 0) {
-            const hasAuth = def.targetCookies.some((target) =>
-              allCookies.some((c) => c.name.toLowerCase() === target.toLowerCase() && c.value && c.value.length > 4)
-            )
-
-            if (hasAuth) {
-              // Convert to Netscape format and save
-              const netscapeText = this._exportToNetscape(allCookies)
-              const destFile = join(this.cookiesDir, `${serviceId}.txt`)
-              writeFileSync(destFile, netscapeText, 'utf-8')
-
-              // Attempt to discover username from cookies
-              let discoveredUser = null
-              const userCookie = allCookies.find((c) =>
-                ['user_id', 'ds_user_id', 'screen_name', 'username', 'ipb_member_id'].includes(c.name.toLowerCase())
-              )
-              if (userCookie) discoveredUser = userCookie.value
-
-              const statuses = this._readStatus()
-              statuses[serviceId] = {
-                isLoggedIn: true,
-                authType: 'browser',
-                username: discoveredUser || 'Authorized User',
-                lastLogin: new Date().toISOString()
-              }
-              this._writeStatus(statuses)
-
-              return finish(true, { message: 'Successfully logged in!', username: discoveredUser })
-            }
-          }
-        } catch (e) {
-          console.warn('Cookie check error:', e.message)
-        }
-      }
-
-      const cookieListener = () => {
-        checkTargetCookies()
-      }
-      authSession.cookies.on('changed', cookieListener)
-      cookieInterval = setInterval(checkTargetCookies, 1200)
-
-      // Special Pixiv OAuth intercept
-      if (serviceId === 'pixiv') {
-        authSession.webRequest.onBeforeRequest({ urls: ['pixiv://*'] }, (details, callback) => {
-          callback({ cancel: true })
-          try {
-            const parsed = new URL(details.url)
-            const code = parsed.searchParams.get('code')
-            if (code) {
-              this._exchangePixivCode(code)
-                .then((res) => {
-                  checkTargetCookies().then(() => {
-                    finish(true, { message: 'Pixiv OAuth successfully configured!', ...res })
-                  })
-                })
-                .catch((err) => {
-                  console.error('Pixiv token exchange error:', err)
-                  checkTargetCookies()
-                })
-            }
-          } catch (e) {
-            console.error('Pixiv redirect parse error:', e)
-          }
-        })
-      }
-
-      authWin.webContents.on('did-fail-load', (e, code, desc, url) => {
-        console.warn(`[BrowserLogin] did-fail-load: ${code} ${desc} for ${url}`)
-        if (!authWin.isDestroyed() && !authWin.isVisible()) {
-          authWin.show()
-        }
-      })
-
-      authWin.webContents.on('did-finish-load', () => {
-        checkTargetCookies()
-      })
-
-      authWin.webContents.on('did-navigate', () => {
-        checkTargetCookies()
-      })
-
-      authWin.on('close', () => {
-        clearTimeout(showTimer)
-        if (cookieInterval) clearInterval(cookieInterval)
-        authSession.cookies.removeListener('changed', cookieListener)
-        // If closed manually, run one last check in case user logged in
-        checkTargetCookies().then(() => {
-          if (!isResolved) {
-            finish(false, { error: 'Окно авторизации было закрыто' })
-          }
-        })
-      })
-
-      authWin.loadURL(def.loginUrl)
-    })
+    try {
+      await shell.openExternal(def.loginUrl)
+      return { success: true, url: def.loginUrl }
+    } catch (err) {
+      return { success: false, error: err.message }
+    }
   }
 
-  // ─── OAuth CLI Flow (gallery-dl oauth:<service>) ────────────────────────────
-  async loginOAuth(serviceId, parentWindow) {
+  connectBrowserSession(serviceId, browserName) {
+    if (!serviceId || !browserName || !browserName.trim()) {
+      return { success: false, error: 'Browser is not specified' }
+    }
+    const cleanBrowser = browserName.trim().toLowerCase()
+    const labels = {
+      chrome: 'Google Chrome',
+      edge: 'Microsoft Edge',
+      firefox: 'Mozilla Firefox',
+      brave: 'Brave',
+      opera: 'Opera',
+      vivaldi: 'Vivaldi',
+      safari: 'Safari'
+    }
+    const statuses = this._readStatus()
+    statuses[serviceId] = {
+      isLoggedIn: true,
+      authType: 'browser',
+      browser: cleanBrowser,
+      username: labels[cleanBrowser] || cleanBrowser,
+      lastLogin: new Date().toISOString()
+    }
+    this._writeStatus(statuses)
+    return { success: true, browser: cleanBrowser }
+  }
+
+  importCookieFile(serviceId, filePath) {
+    if (!serviceId || !filePath || !existsSync(filePath)) {
+      return { success: false, error: 'Cookie file not found' }
+    }
+    try {
+      const content = readFileSync(filePath, 'utf-8')
+      if (!content || !content.trim()) {
+        return { success: false, error: 'Cookie file is empty' }
+      }
+      this._ensureDirs()
+      const destFile = join(this.cookiesDir, `${serviceId}.txt`)
+      writeFileSync(destFile, content, 'utf-8')
+
+      const statuses = this._readStatus()
+      statuses[serviceId] = {
+        isLoggedIn: true,
+        authType: 'cookies',
+        username: 'cookies.txt',
+        lastLogin: new Date().toISOString()
+      }
+      this._writeStatus(statuses)
+      return { success: true }
+    } catch (err) {
+      return { success: false, error: err.message }
+    }
+  }
+
+  // ─── OAuth CLI Flow via Default System Browser (gallery-dl oauth:<service>) ─
+  async loginOAuth(serviceId) {
     const galleryDlPath = this.binaryManager.getGalleryDlPath()
     if (!existsSync(galleryDlPath)) {
       return { success: false, error: 'gallery-dl executable not found' }
@@ -587,7 +506,6 @@ export class AccountManager {
       }
 
       let capturedUrl = null
-      let isDone = false
 
       const cleanup = () => {
         if (proc && !proc.killed) {
@@ -595,23 +513,17 @@ export class AccountManager {
         }
       }
 
-      proc.stdout.on('data', (chunk) => {
+      const handleOutput = (chunk) => {
         const text = chunk.toString()
         const urlMatch = text.match(/https?:\/\/[^\s"'<>]+/i)
         if (urlMatch && !capturedUrl) {
           capturedUrl = urlMatch[0]
-          this._openOAuthModal(capturedUrl, serviceId, parentWindow)
+          shell.openExternal(capturedUrl).catch(() => {})
         }
-      })
+      }
 
-      proc.stderr.on('data', (chunk) => {
-        const text = chunk.toString()
-        const urlMatch = text.match(/https?:\/\/[^\s"'<>]+/i)
-        if (urlMatch && !capturedUrl) {
-          capturedUrl = urlMatch[0]
-          this._openOAuthModal(capturedUrl, serviceId, parentWindow)
-        }
-      })
+      proc.stdout.on('data', handleOutput)
+      proc.stderr.on('data', handleOutput)
 
       proc.on('close', (code) => {
         cleanup()
@@ -630,25 +542,6 @@ export class AccountManager {
         }
       })
     })
-  }
-
-  _openOAuthModal(url, serviceId) {
-    const CHROME_UA =
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-    const win = new BrowserWindow({
-      width: 620,
-      height: 780,
-      title: `OAuth Авторизация - ${serviceId}`,
-      backgroundColor: '#1a1a1b',
-      autoHideMenuBar: true,
-      webPreferences: {
-        nodeIntegration: false,
-        contextIsolation: true,
-        sandbox: false
-      }
-    })
-    win.webContents.setUserAgent(CHROME_UA)
-    win.loadURL(url)
   }
 
   // ─── Helpers: Netscape Cookies Exporter ──────────────────────────────────────

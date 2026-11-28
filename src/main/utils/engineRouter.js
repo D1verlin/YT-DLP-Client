@@ -130,9 +130,10 @@ export function detectEngine(url = '', preferredEngine = 'auto') {
  * Resolves redirect chains for shortened URLs (Reddit /s/, t.co, pin.it, vm.tiktok.com, etc.)
  * Returns { url: string, error?: string }
  */
-export async function resolveShareUrl(targetUrl) {
+export async function resolveShareUrl(targetUrl, lang = 'ru') {
   if (!targetUrl || typeof targetUrl !== 'string') return { url: targetUrl }
   const clean = targetUrl.trim()
+  const isEn = lang === 'en'
 
   // 1. Check Reddit share links
   const redditMatch = clean.match(/reddit\.com\/(?:r|u|user)\/([^/?#]+)\/s\/([a-zA-Z0-9]+)/i)
@@ -142,7 +143,9 @@ export async function resolveShareUrl(targetUrl) {
     if (code.length < 10) {
       return {
         url: clean,
-        error: `Ссылка Reddit неполная или повреждена (код «${code}» содержит ${code.length} симв. вместо 10). Reddit перенаправляет её на общую ленту сабреддита r/${subreddit}. Скопируйте ссылку заново или вставьте прямую ссылку на пост (reddit.com/r/.../comments/...).`
+        error: isEn
+          ? `Incomplete or broken Reddit link (code "${code}" has ${code.length} chars instead of 10). Reddit redirects it to the r/${subreddit} feed. Copy the link again or paste a direct post URL (reddit.com/r/.../comments/...).`
+          : `Ссылка Reddit неполная или повреждена (код «${code}» содержит ${code.length} симв. вместо 10). Reddit перенаправляет её на общую ленту сабреддита r/${subreddit}. Скопируйте ссылку заново или вставьте прямую ссылку на пост (reddit.com/r/.../comments/...).`
       }
     }
   }
@@ -211,7 +214,9 @@ export async function resolveShareUrl(targetUrl) {
   if (bareSubreddit) {
     return {
       url: current,
-      error: `Ссылка ведёт на главную страницу сабреддита (r/${bareSubreddit[1]}), а не на конкретный пост. Возможно, публикация была удалена или ссылка повреждена. Вставьте прямую ссылку на пост (reddit.com/r/.../comments/...).`
+      error: isEn
+        ? `Link points to the subreddit root (r/${bareSubreddit[1]}) instead of a specific post. The post may have been deleted or the link is broken. Paste a direct post URL (reddit.com/r/.../comments/...).`
+        : `Ссылка ведёт на главную страницу сабреддита (r/${bareSubreddit[1]}), а не на конкретный пост. Возможно, публикация была удалена или ссылка повреждена. Вставьте прямую ссылку на пост (reddit.com/r/.../comments/...).`
     }
   }
 

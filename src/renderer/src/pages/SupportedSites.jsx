@@ -39,7 +39,11 @@ export default function SupportedSitesPage() {
     let list = sites
     if (query.trim()) {
       const q = query.trim().toLowerCase()
-      list = list.filter((s) => s.name.toLowerCase().includes(q))
+      list = list.filter((s) =>
+        s.name.toLowerCase().includes(q) ||
+        (s.domain && s.domain.toLowerCase().includes(q)) ||
+        (s.category && s.category.toLowerCase().includes(q))
+      )
     }
     if (engine === 'ytdlp') {
       if (filterBroken) list = list.filter((s) => s.isBroken)
@@ -60,7 +64,13 @@ export default function SupportedSitesPage() {
       <div className="sites-header">
         <div className="sites-header-left">
           <h1 className="settings-main-title">{t('titleSites', lang)}</h1>
-          <p className="settings-subtitle">{t('sitesSubtitle', lang)}</p>
+          <p className="settings-subtitle">
+            {engine === 'ytdlp'
+              ? t('sitesSubtitle', lang)
+              : (lang === 'en'
+                ? 'Full list of imageboards, art archives, and galleries supported by gallery-dl'
+                : 'Полный список сайтов и платформ, поддерживаемых движком gallery-dl')}
+          </p>
         </div>
         {!loading && !error && (
           <span className="sites-total-badge">
@@ -221,10 +231,16 @@ export default function SupportedSitesPage() {
         <div className="sites-grid">
           {filtered.map((site) => (
             <div
-              key={site.name}
+              key={site.category ? `${site.category}-${site.name}` : site.name}
               className={`site-card ${site.isBroken ? 'site-card-broken' : ''}`}
+              title={site.domain ? `${site.name} (${site.domain})` : site.name}
             >
-              <span className="site-card-name">{site.name}</span>
+              <div className="site-card-title-wrap">
+                <span className="site-card-name">{site.name}</span>
+                {site.domain && (
+                  <span className="site-card-domain">{site.domain}</span>
+                )}
+              </div>
               <div className="site-card-badges">
                 {site.isBroken && (
                   <span className="site-badge site-badge-broken">
@@ -239,7 +255,7 @@ export default function SupportedSitesPage() {
                   </span>
                 )}
                 {site.hasAuth && (
-                  <span className="site-badge site-badge-netrc" title="Supports Account Authorization">
+                  <span className="site-badge site-badge-netrc" title={lang === 'en' ? 'Supports Account Authorization' : 'Поддерживает авторизацию'}>
                     <Key size={10} />
                     Auth
                   </span>

@@ -106,14 +106,29 @@ function registerIpcHandlers(
   ipcMain.handle('accounts:list', () => {
     return accountManager ? accountManager.listAccounts() : []
   })
+  ipcMain.handle('accounts:openLogin', (_, serviceId) => {
+    return accountManager
+      ? accountManager.openExternalLogin(serviceId)
+      : { success: false, error: 'AccountManager not available' }
+  })
+  ipcMain.handle('accounts:connectBrowser', (_, serviceId, browserName) => {
+    return accountManager
+      ? accountManager.connectBrowserSession(serviceId, browserName)
+      : { success: false, error: 'AccountManager not available' }
+  })
+  ipcMain.handle('accounts:importCookieFile', (_, serviceId, filePath) => {
+    return accountManager
+      ? accountManager.importCookieFile(serviceId, filePath)
+      : { success: false, error: 'AccountManager not available' }
+  })
   ipcMain.handle('accounts:loginBrowser', (_, serviceId) => {
     return accountManager
-      ? accountManager.loginBrowser(serviceId, mainWindow)
+      ? accountManager.openExternalLogin(serviceId)
       : { success: false, error: 'AccountManager not available' }
   })
   ipcMain.handle('accounts:loginOAuth', (_, serviceId) => {
     return accountManager
-      ? accountManager.loginOAuth(serviceId, mainWindow)
+      ? accountManager.loginOAuth(serviceId)
       : { success: false, error: 'AccountManager not available' }
   })
   ipcMain.handle('accounts:saveCredentials', (_, serviceId, creds) => {
@@ -129,14 +144,15 @@ function registerIpcHandlers(
 
   // ─── URL Analysis ──────────────────────────────────────────────────────────
   ipcMain.handle('url:analyze', async (_, rawUrl, forcedEngine) => {
+    const lang = store.getSetting('language') || 'ru'
     if (!rawUrl || typeof rawUrl !== 'string' || !rawUrl.trim()) {
-      return { success: false, error: 'URL не указан' }
+      return { success: false, error: lang === 'en' ? 'URL is not specified' : 'URL не указан' }
     }
 
     logToApp(mainWindow, 'info', '──────────────────────────────────────────────────────────')
     logToApp(mainWindow, 'info', `[Analyze] Incoming URL: ${rawUrl}`)
 
-    const { url, error: resolveErr } = await resolveShareUrl(rawUrl)
+    const { url, error: resolveErr } = await resolveShareUrl(rawUrl, lang)
     if (resolveErr) {
       logToApp(mainWindow, 'error', `[Analyze] URL resolution error: ${resolveErr}`)
       return { success: false, error: resolveErr }
@@ -204,28 +220,48 @@ function registerIpcHandlers(
   })
 
   // ─── Downloads ────────────────────────────────────────────────────────────
+  const syncTaskbarProgress = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    try {
+      const { ratio, mode } = taskQueue.getTaskbarProgress()
+      if (ratio < 0) {
+        mainWindow.setProgressBar(-1)
+      } else {
+        mainWindow.setProgressBar(ratio, { mode })
+      }
+    } catch {}
+  }
+
   taskQueue.setProgressCallback((data) => {
     if (!mainWindow.isDestroyed()) mainWindow.webContents.send('download:progress', data)
+    syncTaskbarProgress()
   })
   taskQueue.setTaskUpdateCallback((data) => {
     if (!mainWindow.isDestroyed()) mainWindow.webContents.send('task:update', data)
+    syncTaskbarProgress()
+  })
+  taskQueue.setQueueStateCallback((state) => {
+    if (!mainWindow.isDestroyed()) mainWindow.webContents.send('queue:state', state)
+    syncTaskbarProgress()
   })
 
   ipcMain.handle('download:start', async (_, options) => {
+    const lang = store.getSetting('language') || 'ru'
     let resolvedOptions = { ...options }
     if (resolvedOptions.url) {
-      const { url } = await resolveShareUrl(resolvedOptions.url)
+      const { url } = await resolveShareUrl(resolvedOptions.url, lang)
       resolvedOptions.url = url
     }
     const task = taskQueue.addTask(resolvedOptions)
     return { success: true, task }
   })
   ipcMain.handle('download:batch', async (_, items) => {
+    const lang = store.getSetting('language') || 'ru'
     const list = Array.isArray(items) ? items : []
     const resolvedItems = await Promise.all(
       list.map(async (opt) => {
         if (!opt?.url) return opt
-        const { url } = await resolveShareUrl(opt.url)
+        const { url } = await resolveShareUrl(opt.url, lang)
         let engine = opt.engine || opt.config?.engine || 'auto'
 
         if (engine === 'auto') {
@@ -280,8 +316,12 @@ function registerIpcHandlers(
     return { success: true, tasks }
   })
   ipcMain.handle('download:cancel', (_, id) => ({ success: taskQueue.cancelTask(id) }))
+  ipcMain.handle('download:cancelAll', () => ({ count: taskQueue.cancelAllActive() }))
   ipcMain.handle('download:retry', (_, id) => ({ success: taskQueue.retryTask(id) }))
-  ipcMain.handle('download:remove', (_, id) => ({ success: taskQueue.removeTask(id) }))
+  ipcMain.handle('download:retryAllFailed', () => ({ count: taskQueue.retryAllFailed() }))
+  ipcMain.handle('download:setQueuePaused', (_, paused) => ({ paused: taskQueue.setQueuePaused(Boolean(paused)) }))
+  ipcMain.handle('download:getQueuePaused', () => ({ paused: taskQueue.getQueuePaused() }))
+  ipcMain.handle('download:remove', (_, id, deleteFile = false) => ({ success: taskQueue.removeTask(id, Boolean(deleteFile)) }))
   ipcMain.handle('download:clearCompleted', () => ({ success: taskQueue.clearCompleted() }))
   ipcMain.handle('tasks:get', () => taskQueue.getTasks())
   ipcMain.handle('tasks:syncFiles', () => taskQueue.syncFiles())
@@ -290,11 +330,19 @@ function registerIpcHandlers(
   ipcMain.handle('settings:get', () => store.getSettings())
   ipcMain.handle('settings:save', (_, settings) => {
     binaryManager.invalidateCache()
-    return store.saveSettings(settings)
+    const saved = store.saveSettings(settings)
+    if (saved && saved.concurrency !== undefined) {
+      taskQueue.setMaxConcurrent(saved.concurrency)
+    }
+    return saved
   })
   ipcMain.handle('settings:reset', () => {
     binaryManager.invalidateCache()
-    return store.resetSettings()
+    const reset = store.resetSettings()
+    if (reset && reset.concurrency !== undefined) {
+      taskQueue.setMaxConcurrent(reset.concurrency)
+    }
+    return reset
   })
 
   // ─── Dialog ───────────────────────────────────────────────────────────────
@@ -472,22 +520,85 @@ function registerIpcHandlers(
         return resolve({ success: false, error: 'gallery-dl не найден', sites: [] })
       }
 
-      execFile(galleryDlPath, ['--list-extractors'], { timeout: 12000, windowsHide: true }, (err, stdout) => {
+      execFile(galleryDlPath, ['--list-extractors'], { timeout: 12000, maxBuffer: 10 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
         if (err && !stdout) {
           return resolve({ success: false, error: err.message, sites: [] })
         }
-        const lines = (stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-        const sites = []
-        const authKeywords = ['pixiv', 'twitter', 'instagram', 'patreon', 'danbooru', 'gelbooru', 'kemono', 'exhentai', 'deviantart', 'reddit', 'fanbox', 'e621', 'wallhaven']
 
-        for (const line of lines) {
-          const lower = line.toLowerCase()
-          sites.push({
-            name: line,
-            category: 'gallery-dl',
-            hasAuth: authKeywords.some((k) => lower.includes(k))
-          })
+        const authKeywords = [
+          'pixiv', 'twitter', 'instagram', 'patreon', 'danbooru', 'gelbooru',
+          'kemono', 'coomer', 'exhentai', 'deviantart', 'reddit', 'fanbox',
+          'fantia', 'e621', 'wallhaven', 'sankaku', 'furaffinity', 'subscribestar',
+          'flickr', 'tumblr', 'bluesky', 'mangadex', 'smugmug', 'weibo'
+        ]
+
+        // Parse multi-line extractor blocks from `gallery-dl --list-extractors`
+        // Each block contains lines like:
+        //   ArtstationAlbumExtractor
+        //   Extractor for ...
+        //   Category: artstation - Subcategory: album
+        //   Example : https://www.artstation.com/USER/albums/12345
+        const blocks = (stdout || '').split(/\r?\n\s*\r?\n/)
+        const siteMap = new Map()
+
+        for (const block of blocks) {
+          const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+          if (lines.length === 0) continue
+
+          let category = ''
+          let subcategory = ''
+          let domain = ''
+
+          for (const line of lines) {
+            const catMatch = line.match(/^Category:\s*([^\s-]+)(?:\s*-\s*Subcategory:\s*(.+))?$/i)
+            if (catMatch) {
+              category = catMatch[1].trim()
+              if (catMatch[2]) subcategory = catMatch[2].trim()
+            }
+            const exMatch = line.match(/^Example\s*:\s*(https?:\/\/\S+)/i)
+            if (exMatch && !domain) {
+              try {
+                domain = new URL(exMatch[1]).hostname.replace(/^www\./i, '')
+              } catch {}
+            }
+          }
+
+          // Fallback if gallery-dl version outputs flat extractor names without Category lines
+          if (!category) {
+            const first = lines[0]
+            if (/^(Category:|Example\s*:|Extractor for\b)/i.test(first)) continue
+            category = first.replace(/Extractor$/i, '').trim()
+          }
+
+          if (!category) continue
+          const key = category.toLowerCase()
+
+          if (!siteMap.has(key)) {
+            const displayName = category.charAt(0).toUpperCase() + category.slice(1)
+            siteMap.set(key, {
+              name: displayName,
+              category: key,
+              domain: domain || '',
+              subcategories: new Set(subcategory ? [subcategory] : []),
+              hasAuth: authKeywords.some((k) => key.includes(k))
+            })
+          } else {
+            const existing = siteMap.get(key)
+            if (subcategory) existing.subcategories.add(subcategory)
+            if (!existing.domain && domain) existing.domain = domain
+          }
         }
+
+        const sites = Array.from(siteMap.values())
+          .map((s) => ({
+            name: s.name,
+            category: s.category,
+            domain: s.domain,
+            extractorCount: Math.max(1, s.subcategories.size),
+            hasAuth: s.hasAuth
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name))
+
         resolve({ success: true, sites, total: sites.length })
       })
     })
@@ -840,10 +951,12 @@ function analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountM
                 lower.includes('login') ||
                 lower.includes('nsfw')
               ) {
+                const isEn = settings.language === 'en'
                 return resolveResult({
                   success: false,
-                  error:
-                    'Требуется авторизация в аккаунте Reddit (контент 18+ / NSFW заблокирован сетью без входа). Войдите в Reddit во вкладке «Настройки -> Аккаунты и Вход» или вставьте cookie reddit_session.'
+                  error: isEn
+                    ? 'Reddit account authorization is required (18+ / NSFW content is blocked without login). Sign in to Reddit in Settings -> Accounts & Login or paste your reddit_session cookie.'
+                    : 'Требуется авторизация в аккаунте Reddit (контент 18+ / NSFW заблокирован сетью без входа). Войдите в Reddit во вкладке «Настройки -> Аккаунты и Вход» или вставьте cookie reddit_session.'
                 })
               }
               return resolveResult({
@@ -851,7 +964,10 @@ function analyzeWithGalleryDl(url, binaryManager, galleryConfigManager, accountM
                 error: errDetail.replace(/^.*\[error\]\s*/i, '').trim()
               })
             }
-            return resolveResult({ success: false, error: 'Медиафайлы не найдены в галерее' })
+            return resolveResult({
+              success: false,
+              error: settings.language === 'en' ? 'No media files found in gallery' : 'Медиафайлы не найдены в галерее'
+            })
           }
 
           const firstItem = previewItems[0] || {}

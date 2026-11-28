@@ -30,7 +30,9 @@ class TaskQueue {
     this.processes = new Map()
     this.progressCallback = null
     this.taskUpdateCallback = null
+    this.queueStateCallback = null
     this.maxConcurrent = store.getSetting('concurrency') || 3
+    this.isQueuePaused = false
 
     // Restore saved tasks from disk
     const saved = this.store.getSavedTasks() || []
@@ -53,13 +55,88 @@ class TaskQueue {
 
   setProgressCallback(cb) { this.progressCallback = cb }
   setTaskUpdateCallback(cb) { this.taskUpdateCallback = cb }
+  setQueueStateCallback(cb) { this.queueStateCallback = cb }
+
+  setMaxConcurrent(val) {
+    const parsed = Number(val)
+    this.maxConcurrent = Number.isFinite(parsed) && parsed >= 1 ? parsed : 3
+    this._processQueue()
+  }
+
+  getQueuePaused() {
+    return this.isQueuePaused
+  }
+
+  setQueuePaused(paused) {
+    this.isQueuePaused = Boolean(paused)
+    if (this.queueStateCallback) {
+      this.queueStateCallback({ paused: this.isQueuePaused })
+    }
+    if (!this.isQueuePaused) {
+      this._processQueue()
+    }
+    return this.isQueuePaused
+  }
+
+  getTaskbarProgress() {
+    let activeCount = 0
+    let sum = 0
+    for (const t of this.tasks.values()) {
+      if (t.status === 'downloading') {
+        activeCount++
+        sum += Math.min(100, Math.max(0, Number(t.progress) || 0))
+      }
+    }
+    if (activeCount === 0) {
+      return { ratio: -1, mode: 'none' }
+    }
+    const avg = sum / (activeCount * 100)
+    return {
+      ratio: Math.max(0.02, Math.min(1, avg)),
+      mode: this.isQueuePaused ? 'paused' : 'normal'
+    }
+  }
+
+  _killProcessTree(proc) {
+    if (!proc || !proc.pid) return
+    try {
+      if (process.platform === 'win32') {
+        spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true })
+      } else {
+        proc.kill('SIGKILL')
+      }
+    } catch {
+      try { proc.kill() } catch {}
+    }
+  }
+
+  shutdown() {
+    for (const [id, proc] of this.processes.entries()) {
+      const task = this.tasks.get(id)
+      if (task && task.status === 'downloading') {
+        task.status = 'cancelled'
+      }
+      this._killProcessTree(proc)
+    }
+    this.processes.clear()
+    this._saveTasks()
+  }
 
   addTask(options) {
     const id = generateId()
+    const settings = this.store.getSettings()
     let engine = options.engine || options.config?.engine || 'auto'
     if ((engine === 'auto' || !engine) && options.url) {
       const route = detectEngine(options.url, 'auto')
       engine = (route === 'gallery-dl' || route === 'cascade-gallery-first') ? 'gallery-dl' : 'yt-dlp'
+    }
+
+    const rawConfig = options.config || {}
+    const resolvedConfig = {
+      ...rawConfig,
+      engine,
+      videoContainer: rawConfig.videoContainer || settings.preferredVideoFormat || 'mp4',
+      audioFormat: rawConfig.audioFormat || settings.preferredAudioFormat || 'mp3'
     }
 
     const task = {
@@ -73,14 +150,12 @@ class TaskQueue {
       subcategory: options.subcategory || '',
       thumbnail: options.thumbnail,
       duration: options.duration,
-      config: {
-        ...(options.config || {}),
-        engine
-      },
+      config: resolvedConfig,
       entries: Array.isArray(options.entries)
         ? options.entries
         : (Array.isArray(options.config?.entries) ? options.config.entries : []),
       status: 'pending',
+      partial: false,
       progress: 0,
       speed: '',
       eta: '',
@@ -117,6 +192,7 @@ class TaskQueue {
   }
 
   _processQueue() {
+    if (this.isQueuePaused) return
     while (this._getRunningCount() < this.maxConcurrent) {
       const pending = this._getPendingTasks()
       if (!pending.length) break
@@ -398,9 +474,12 @@ class TaskQueue {
         try {
           const currentSettings = this.store.getSettings()
           if (currentSettings.notifyOnComplete && Notification.isSupported()) {
+            const isEn = currentSettings.language === 'en'
             const notif = new Notification({
               title: 'YT-DLP Client',
-              body: `✓ Загрузка завершена: ${task.title || 'Файл готов'}`
+              body: isEn
+                ? `✓ Download completed: ${task.title || 'File ready'}`
+                : `✓ Загрузка завершена: ${task.title || 'Файл готов'}`
             })
             notif.on('click', () => {
               if (task.filePath && existsSync(task.filePath)) {
@@ -490,6 +569,7 @@ class TaskQueue {
 
     const configOverrides = {
       ...(task.config || {}),
+      downloadPath: task.config?.downloadPath || '',
       uploader: task.uploader,
       author: task.uploader || task.channel,
       channel: task.channel || task.uploader,
@@ -667,11 +747,24 @@ class TaskQueue {
       }
 
       if (code === 0 || task.galleryDownloaded > 0) {
+        const isPartial = code !== 0 && task.galleryDownloaded > 0
         task.status = 'completed'
+        task.partial = isPartial
         task.progress = 100
         task.streamLabel = ''
 
-        if (Array.isArray(task.entries)) {
+        if (isPartial) {
+          const isEn = this.store.getSetting('language') === 'en'
+          const errLine = (task.errorLog || []).find((l) => l.includes('[error]') || l.startsWith('ERROR:')) || (task.errorLog || [])[task.errorLog.length - 1]
+          const cleanErr = errLine ? errLine.replace(/^.*\[error\]\s*/i, '') : ''
+          task.errorMessage = cleanErr || (isEn
+            ? `Partially downloaded (${task.galleryDownloaded} files); some items failed`
+            : `Скачано частично (${task.galleryDownloaded} файлов); часть элементов не загрузилась`)
+        } else {
+          task.errorMessage = null
+        }
+
+        if (Array.isArray(task.entries) && !isPartial) {
           task.entries.forEach((e) => {
             if (e.status !== 'completed') {
               e.status = 'completed'
@@ -683,9 +776,16 @@ class TaskQueue {
         try {
           const currentSettings = this.store.getSettings()
           if (currentSettings.notifyOnComplete && Notification.isSupported()) {
+            const isEn = currentSettings.language === 'en'
             const notif = new Notification({
-              title: 'Gallery-DL Client',
-              body: `✓ Загрузка галереи завершена: ${task.title || 'Галерея готова'}`
+              title: 'YT-DLP Client',
+              body: isPartial
+                ? (isEn
+                  ? `⚠ Gallery partially downloaded: ${task.title || 'Gallery'}`
+                  : `⚠ Галерея скачана частично: ${task.title || 'Галерея'}`)
+                : (isEn
+                  ? `✓ Gallery download completed: ${task.title || 'Gallery ready'}`
+                  : `✓ Загрузка галереи завершена: ${task.title || 'Галерея готова'}`)
             })
             notif.on('click', () => {
               if (task.filePath && existsSync(task.filePath)) {
@@ -782,14 +882,29 @@ class TaskQueue {
     const subs = config.subtitles || settings.embedSubs
     if (subs && subs !== 'none') {
       args.push('--write-subs', '--embed-subs')
+      const autoSubs = config.autoSubs !== undefined ? config.autoSubs : Boolean(settings.embedAutoSubs)
+      if (autoSubs) {
+        args.push('--write-auto-subs')
+      }
       if (subs === 'ru') args.push('--sub-langs', 'ru,ru-orig')
       else if (subs === 'en') args.push('--sub-langs', 'en,en-orig')
       else if (subs === 'all') args.push('--sub-langs', 'all')
     }
 
+    // SponsorBlock
+    const sponsorBlock = config.sponsorBlock !== undefined ? config.sponsorBlock : settings.sponsorBlock
+    if (sponsorBlock === 'sponsor') {
+      args.push('--sponsorblock-remove', 'sponsor')
+    } else if (sponsorBlock === 'all') {
+      args.push('--sponsorblock-remove', 'sponsor,selfpromo,interaction,intro,outro,preview')
+    }
+
     // Time trimming section (e.g. *00:01:10-00:02:30)
     if (config.timeRange && config.timeRange.trim()) {
       args.push('--download-sections', config.timeRange.trim())
+      if (config.forceKeyframes) {
+        args.push('--force-keyframes-at-cuts')
+      }
     }
 
     // FFmpeg directory
@@ -797,6 +912,10 @@ class TaskQueue {
     args.push('--ffmpeg-location', ffmpegDir)
 
     // Output template & playlist folder structure
+    const targetDir = (config.downloadPath && config.downloadPath.trim())
+      ? config.downloadPath.trim()
+      : settings.downloadPath
+
     let outputPath
     const videoFolderStructure = settings.videoFolderStructure || 'flat'
     let folderPrefix = ''
@@ -813,16 +932,16 @@ class TaskQueue {
       }
       const itemTemplate = settings.nameTemplate || '%(playlist_index)02d - %(title)s.%(ext)s'
       outputPath = folderPrefix
-        ? join(settings.downloadPath, folderPrefix, '%(playlist_title,playlist)s', itemTemplate)
-        : join(settings.downloadPath, '%(playlist_title,playlist)s', itemTemplate)
+        ? join(targetDir, folderPrefix, '%(playlist_title,playlist)s', itemTemplate)
+        : join(targetDir, '%(playlist_title,playlist)s', itemTemplate)
     } else {
       if (!config.allowPlaylists) {
         args.push('--no-playlist')
       }
       const template = settings.nameTemplate || '%(title)s.%(ext)s'
       outputPath = folderPrefix
-        ? join(settings.downloadPath, folderPrefix, template)
-        : join(settings.downloadPath, template)
+        ? join(targetDir, folderPrefix, template)
+        : join(targetDir, template)
     }
     args.push('-o', outputPath)
 
@@ -845,14 +964,21 @@ class TaskQueue {
       }
     } else if (this.accountManager) {
       const u = (task.url || '').toLowerCase()
-      let cPath = null
-      if (u.includes('reddit.com')) cPath = this.accountManager.getCookiesPath('reddit')
-      else if (u.includes('twitter.com') || u.includes('x.com')) cPath = this.accountManager.getCookiesPath('twitter')
-      else if (u.includes('instagram.com')) cPath = this.accountManager.getCookiesPath('instagram')
-      else if (u.includes('patreon.com')) cPath = this.accountManager.getCookiesPath('patreon')
+      let serviceId = null
+      if (u.includes('reddit.com')) serviceId = 'reddit'
+      else if (u.includes('twitter.com') || u.includes('x.com')) serviceId = 'twitter'
+      else if (u.includes('instagram.com')) serviceId = 'instagram'
+      else if (u.includes('patreon.com')) serviceId = 'patreon'
+      else if (u.includes('pixiv.net')) serviceId = 'pixiv'
 
-      if (cPath && existsSync(cPath)) {
-        args.push('--cookies', cPath)
+      if (serviceId) {
+        const browserSrc = this.accountManager.getBrowserSource?.(serviceId)
+        const cPath = this.accountManager.getCookiesPath(serviceId)
+        if (browserSrc) {
+          args.push('--cookies-from-browser', browserSrc)
+        } else if (cPath && existsSync(cPath)) {
+          args.push('--cookies', cPath)
+        }
       }
     }
 
@@ -902,18 +1028,39 @@ class TaskQueue {
     task.status = 'cancelled'
     const proc = this.processes.get(id)
     if (proc) {
-      try { proc.kill('SIGKILL') } catch { proc.kill() }
+      this._killProcessTree(proc)
       this.processes.delete(id)
     }
     this._saveTasks()
     this._notifyTaskUpdate({ ...task })
+    this._processQueue()
     return true
+  }
+
+  cancelAllActive() {
+    let count = 0
+    for (const [id, task] of this.tasks.entries()) {
+      if (task.status === 'downloading' || task.status === 'pending') {
+        task.status = 'cancelled'
+        const proc = this.processes.get(id)
+        if (proc) {
+          this._killProcessTree(proc)
+          this.processes.delete(id)
+        }
+        this._notifyTaskUpdate({ ...task })
+        count++
+      }
+    }
+    if (count > 0) this._saveTasks()
+    return count
   }
 
   retryTask(id) {
     const task = this.tasks.get(id)
     if (!task) return false
     task.status = 'pending'
+    task.partial = false
+    task._triedFallback = false
     task.progress = 0
     task.speed = ''
     task.eta = ''
@@ -929,6 +1076,35 @@ class TaskQueue {
     this._notifyTaskUpdate({ ...task })
     this._processQueue()
     return true
+  }
+
+  retryAllFailed() {
+    let count = 0
+    for (const task of this.tasks.values()) {
+      if (task.status === 'error' || task.status === 'cancelled' || task.partial) {
+        task.status = 'pending'
+        task.partial = false
+        task._triedFallback = false
+        task.progress = 0
+        task.speed = ''
+        task.eta = ''
+        task.errorMessage = null
+        task.errorLog = []
+        if (task.entries && task.entries.length > 0) {
+          task.entries.forEach((entry) => {
+            entry.status = 'pending'
+            entry.progress = 0
+          })
+        }
+        this._notifyTaskUpdate({ ...task })
+        count++
+      }
+    }
+    if (count > 0) {
+      this._saveTasks()
+      this._processQueue()
+    }
+    return count
   }
 
   removeTask(id, deleteFile = false) {

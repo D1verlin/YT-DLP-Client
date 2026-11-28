@@ -13,6 +13,12 @@ const useStore = create((set) => ({
   pendingUrl: null,
   setPendingUrl: (pendingUrl) => set({ pendingUrl }),
 
+  pendingBatchUrls: null,
+  setPendingBatchUrls: (pendingBatchUrls) => set({ pendingBatchUrls }),
+
+  isQueuePaused: false,
+  setIsQueuePaused: (isQueuePaused) => set({ isQueuePaused }),
+
   tasks: [],
 
   setTasks: (tasks) => set({ tasks }),
@@ -50,6 +56,9 @@ const useStore = create((set) => ({
               playlistCurrent: data.playlistCurrent ?? t.playlistCurrent,
               playlistTotal: data.playlistTotal ?? t.playlistTotal,
               playlistTitle: data.playlistTitle ?? t.playlistTitle,
+              galleryDownloaded: data.galleryDownloaded ?? t.galleryDownloaded,
+              gallerySkipped: data.gallerySkipped ?? t.gallerySkipped,
+              galleryTotal: data.galleryTotal ?? t.galleryTotal,
               entries: data.entries ?? t.entries
             }
           : t

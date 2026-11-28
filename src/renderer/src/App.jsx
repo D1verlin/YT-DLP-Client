@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Link as LinkIcon } from 'lucide-react'
+import { Link as LinkIcon, Clipboard, Sparkles, X } from 'lucide-react'
 import Sidebar from './components/Sidebar'
 import Titlebar from './components/Titlebar'
 import AddPage from './pages/Add'
@@ -17,6 +17,8 @@ export default function App() {
   const language = useStore((state) => state.language)
 
   const [isGlobalDragging, setIsGlobalDragging] = useState(false)
+  const [clipboardToastUrl, setClipboardToastUrl] = useState(null)
+  const clipboardTimerRef = useRef(null)
   const dragCounter = useRef(0)
 
   useEffect(() => {
@@ -34,10 +36,15 @@ export default function App() {
       }
     }).catch(() => {})
 
-    // Restore existing tasks from backend queue
+    // Restore existing tasks & queue state from backend
     window.api.getTasks?.().then((tasks) => {
       if (tasks && tasks.length > 0) {
         useStore.getState().setTasks(tasks)
+      }
+    })
+    window.api.getQueuePaused?.().then((res) => {
+      if (res && typeof res.paused === 'boolean') {
+        useStore.getState().setIsQueuePaused(res.paused)
       }
     })
 
@@ -46,6 +53,19 @@ export default function App() {
     })
     const unsubProgress = window.api.onProgress?.((data) => {
       useStore.getState().updateTaskProgress(data)
+    })
+    const unsubQueueState = window.api.onQueueStateChange?.((state) => {
+      if (state && typeof state.paused === 'boolean') {
+        useStore.getState().setIsQueuePaused(state.paused)
+      }
+    })
+    const unsubClipboard = window.api.onClipboardUrl?.((detectedUrl) => {
+      if (!detectedUrl) return
+      setClipboardToastUrl(detectedUrl)
+      if (clipboardTimerRef.current) clearTimeout(clipboardTimerRef.current)
+      clipboardTimerRef.current = setTimeout(() => {
+        setClipboardToastUrl(null)
+      }, 10000)
     })
     const unsubLog = window.api.onAppLog?.((data) => {
       const prefix = `[Backend ${data.time || ''}]`
@@ -58,66 +78,141 @@ export default function App() {
       }
     })
 
-    // ── Robust Multi-Format Global Drag & Drop Handler ─────────
-    const extractUrlFromDrag = async (e) => {
-      if (!e.dataTransfer) return null
+    // ── Robust Multi-Format Global Drag & Drop Handler (Single & Multi-URL + Files) ──
+    const parseUrlsFromRawText = (text, pushUrl) => {
+      if (!text) return
+      const lines = text.split(/\r?\n/)
+      for (const rawLine of lines) {
+        const line = rawLine.trim()
+        if (!line || line.startsWith('#')) continue
 
-      // 1. URL or text/uri-list (standards-based URL formats)
-      const uriList = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('URL')
-      if (uriList) {
-        const lines = uriList.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
-        for (const line of lines) {
-          if (/^https?:\/\//i.test(line)) return line
+        const urlIni = line.match(/^URL=(https?:\/\/[^\r\n]+)/i)
+        if (urlIni) {
+          pushUrl(urlIni[1])
+          continue
+        }
+
+        const httpMatches = line.match(/https?:\/\/[^\s"'<>]+/gi)
+        if (httpMatches && httpMatches.length > 0) {
+          for (const m of httpMatches) pushUrl(m)
+          continue
+        }
+
+        // Bare domain fallback (e.g. youtube.com/watch?v=... or reddit.com/r/...)
+        const domainMatch = line.match(/^(?:www\.)?(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:\/[^\s"'<>]+)?$/i)
+        if (domainMatch) {
+          pushUrl('https://' + domainMatch[0])
         }
       }
+    }
 
-      // 2. Firefox specific format: text/x-moz-url ("url\ntitle")
-      try {
-        const mozUrl = e.dataTransfer.getData('text/x-moz-url')
-        if (mozUrl) {
-          const firstLine = mozUrl.split(/\r?\n/)[0].trim()
-          if (/^https?:\/\//i.test(firstLine)) return firstLine
-        }
-      } catch {}
-
-      // 3. Plain text
-      const plain = e.dataTransfer.getData('text/plain') || ''
-      if (plain && plain.trim()) {
-        const m = plain.match(/https?:\/\/[^\s"'<>]+/i)
-        if (m) return m[0]
-        const domainMatch = plain.match(/(?:www\.)?(?:youtube\.com|youtu\.be|vk\.com|vkvideo\.ru|rutube\.ru|tiktok\.com|twitch\.tv|soundcloud\.com|vimeo\.com|bilibili\.com)\/[^\s"'<>]+/i)
-        if (domainMatch) return 'https://' + domainMatch[0]
-      }
-
-      // 4. HTML snippet (e.g. dragging a link element in Chromium)
-      try {
-        const html = e.dataTransfer.getData('text/html') || ''
-        if (html) {
-          const hrefMatch = html.match(/href=["'](https?:\/\/[^"']+)["']/i)
-          if (hrefMatch) return hrefMatch[1]
-          const srcMatch = html.match(/src=["'](https?:\/\/[^"']+)["']/i)
-          if (srcMatch) return srcMatch[1]
-        }
-      } catch {}
-
-      // 5. Files: check for .url or .webloc or text file
-      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        const file = e.dataTransfer.files[0]
-        if (file && (file.name.toLowerCase().endsWith('.url') || file.name.toLowerCase().endsWith('.webloc') || file.type.includes('text'))) {
+    const readFileTextSafe = (file) =>
+      new Promise((resolve) => {
+        if (typeof file.text === 'function') {
+          file.text().then(resolve).catch(() => {
+            try {
+              const reader = new FileReader()
+              reader.onload = () => resolve(String(reader.result || ''))
+              reader.onerror = () => resolve('')
+              reader.readAsText(file)
+            } catch {
+              resolve('')
+            }
+          })
+        } else {
           try {
-            const fileText = await file.text()
-            const m = fileText.match(/URL=(https?:\/\/[^\r\n]+)/i) || fileText.match(/https?:\/\/[^\s"'<>]+/i)
-            if (m) return m[1] || m[0]
-          } catch {}
+            const reader = new FileReader()
+            reader.onload = () => resolve(String(reader.result || ''))
+            reader.onerror = () => resolve('')
+            reader.readAsText(file)
+          } catch {
+            resolve('')
+          }
+        }
+      })
+
+    const extractUrlsFromSnapshot = async (snap) => {
+      const found = []
+      const seen = new Set()
+      const pushUrl = (raw) => {
+        if (!raw) return
+        const cleaned = raw.trim().replace(/[.,;)>]+$/, '')
+        if (!/^https?:\/\//i.test(cleaned)) return
+        try {
+          const parsed = new URL(cleaned)
+          if (!parsed.hostname || !parsed.hostname.includes('.')) return
+          if (!seen.has(cleaned)) {
+            seen.add(cleaned)
+            found.push(cleaned)
+          }
+        } catch {}
+      }
+
+      // 1. text/uri-list or URL
+      if (snap.uriList) {
+        parseUrlsFromRawText(snap.uriList, pushUrl)
+      }
+
+      // 2. Firefox text/x-moz-url ("url\ntitle")
+      if (found.length === 0 && snap.mozUrl) {
+        const firstLine = snap.mozUrl.split(/\r?\n/)[0].trim()
+        pushUrl(firstLine)
+      }
+
+      // 3. Plain text (single or multi-line)
+      if (found.length === 0 && snap.plain) {
+        parseUrlsFromRawText(snap.plain, pushUrl)
+      }
+
+      // 4. HTML snippet (e.g. dragging a link element in Chromium/Edge)
+      if (found.length === 0 && snap.html) {
+        const hrefMatches = snap.html.matchAll(/href=["'](https?:\/\/[^"']+)["']/gi)
+        for (const m of hrefMatches) pushUrl(m[1])
+        if (found.length === 0) {
+          const srcMatch = snap.html.match(/src=["'](https?:\/\/[^"']+)["']/i)
+          if (srcMatch) pushUrl(srcMatch[1])
         }
       }
 
-      return null
+      // 5. Async string items fallback (Edge / Telegram / some Windows apps)
+      if (found.length === 0 && snap.stringItems.length > 0) {
+        for (const item of snap.stringItems) {
+          const val = await new Promise((res) => {
+            try {
+              item.getAsString((s) => res(s || ''))
+            } catch {
+              res('')
+            }
+          })
+          if (val) parseUrlsFromRawText(val, pushUrl)
+        }
+      }
+
+      // 6. Files: .txt, .url, .webloc, .m3u, .csv, or any text/* file
+      if (found.length === 0 && snap.files.length > 0) {
+        for (const file of snap.files) {
+          const lower = (file.name || '').toLowerCase()
+          const isTextLike =
+            lower.endsWith('.url') ||
+            lower.endsWith('.webloc') ||
+            lower.endsWith('.txt') ||
+            lower.endsWith('.m3u') ||
+            lower.endsWith('.csv') ||
+            (file.type && file.type.includes('text')) ||
+            (!file.type && file.size > 0 && file.size < 2 * 1024 * 1024)
+
+          if (isTextLike) {
+            const fileText = await readFileTextSafe(file)
+            parseUrlsFromRawText(fileText, pushUrl)
+          }
+        }
+      }
+
+      return found
     }
 
     const handleDragEnter = (e) => {
       e.preventDefault()
-      e.stopPropagation()
       dragCounter.current += 1
       if (e.dataTransfer && e.dataTransfer.types && e.dataTransfer.types.length > 0) {
         setIsGlobalDragging(true)
@@ -126,7 +221,6 @@ export default function App() {
 
     const handleDragOver = (e) => {
       e.preventDefault()
-      e.stopPropagation()
       if (e.dataTransfer) {
         e.dataTransfer.dropEffect = 'copy'
       }
@@ -134,7 +228,6 @@ export default function App() {
 
     const handleDragLeave = (e) => {
       e.preventDefault()
-      e.stopPropagation()
       dragCounter.current -= 1
       if (dragCounter.current <= 0) {
         dragCounter.current = 0
@@ -148,17 +241,44 @@ export default function App() {
       dragCounter.current = 0
       setIsGlobalDragging(false)
 
-      const candidate = await extractUrlFromDrag(e)
-      if (candidate && candidate.trim()) {
-        useStore.getState().setPendingUrl(candidate.trim())
+      const dt = e.dataTransfer
+      if (!dt) return
+
+      // Snapshot all DataTransfer fields synchronously BEFORE any await
+      let uriList = ''
+      let mozUrl = ''
+      let plain = ''
+      let html = ''
+      try { uriList = dt.getData('text/uri-list') || dt.getData('URL') || '' } catch {}
+      try { mozUrl = dt.getData('text/x-moz-url') || '' } catch {}
+      try { plain = dt.getData('text/plain') || '' } catch {}
+      try { html = dt.getData('text/html') || '' } catch {}
+
+      const files = Array.from(dt.files || [])
+      const stringItems = Array.from(dt.items || []).filter((it) => it && it.kind === 'string')
+
+      const candidates = await extractUrlsFromSnapshot({
+        uriList,
+        mozUrl,
+        plain,
+        html,
+        files,
+        stringItems
+      })
+
+      if (candidates.length > 1) {
+        useStore.getState().setPendingBatchUrls(candidates)
+        setPage('add')
+      } else if (candidates.length === 1) {
+        useStore.getState().setPendingUrl(candidates[0])
         setPage('add')
       }
     }
 
-    window.addEventListener('dragenter', handleDragEnter, true)
-    window.addEventListener('dragover', handleDragOver, true)
-    window.addEventListener('dragleave', handleDragLeave, true)
-    window.addEventListener('drop', handleDrop, true)
+    document.addEventListener('dragenter', handleDragEnter, false)
+    document.addEventListener('dragover', handleDragOver, false)
+    document.addEventListener('dragleave', handleDragLeave, false)
+    document.addEventListener('drop', handleDrop, false)
 
     const unsubLink = window.api.onLinkDropped?.((droppedUrl) => {
       if (droppedUrl) {
@@ -173,11 +293,14 @@ export default function App() {
     return () => {
       unsubTask?.()
       unsubProgress?.()
+      unsubQueueState?.()
+      unsubClipboard?.()
       unsubLog?.()
-      window.removeEventListener('dragenter', handleDragEnter, true)
-      window.removeEventListener('dragover', handleDragOver, true)
-      window.removeEventListener('dragleave', handleDragLeave, true)
-      window.removeEventListener('drop', handleDrop, true)
+      if (clipboardTimerRef.current) clearTimeout(clipboardTimerRef.current)
+      document.removeEventListener('dragenter', handleDragEnter, false)
+      document.removeEventListener('dragover', handleDragOver, false)
+      document.removeEventListener('dragleave', handleDragLeave, false)
+      document.removeEventListener('drop', handleDrop, false)
       unsubLink?.()
     }
   }, [])
@@ -231,6 +354,43 @@ export default function App() {
         <Titlebar page={page} />
         {pages[page]}
       </div>
+
+      {/* Non-intrusive Clipboard Monitor Toast */}
+      {clipboardToastUrl && (
+        <div className="clipboard-toast">
+          <div className="clipboard-toast-icon">
+            <Clipboard size={16} />
+          </div>
+          <div className="clipboard-toast-body">
+            <div className="clipboard-toast-title">{t('clipboardDetectedTitle', language)}</div>
+            <div className="clipboard-toast-url" title={clipboardToastUrl}>
+              {clipboardToastUrl}
+            </div>
+          </div>
+          <div className="clipboard-toast-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                useStore.getState().setPendingUrl(clipboardToastUrl)
+                setClipboardToastUrl(null)
+                setPage('add')
+              }}
+            >
+              <Sparkles size={13} />
+              <span>{t('clipboardAnalyzeBtn', language)}</span>
+            </button>
+            <button
+              type="button"
+              className="clipboard-toast-close"
+              title={t('clipboardDismissBtn', language)}
+              onClick={() => setClipboardToastUrl(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import {
   Clock,
   User,
@@ -24,7 +24,10 @@ import {
   BookOpen,
   Archive,
   Sparkles,
-  Package
+  Package,
+  FolderOpen,
+  ShieldOff,
+  RotateCcw
 } from 'lucide-react'
 import CustomSelect from './CustomSelect'
 import useStore from '../store/useStore'
@@ -69,11 +72,28 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
   const [videoCodec, setVideoCodec] = useState('default')
   const [audioBitrate, setAudioBitrate] = useState('320k')
   const [subtitles, setSubtitles] = useState('none')
+  const [autoSubs, setAutoSubs] = useState(false)
+  const [sponsorBlock, setSponsorBlock] = useState('none')
+  const [videoContainer, setVideoContainer] = useState('mp4')
+  const [audioFormat, setAudioFormat] = useState('mp3')
+  const [customDownloadPath, setCustomDownloadPath] = useState('')
   const [isTrimming, setIsTrimming] = useState(false)
+  const [forceKeyframes, setForceKeyframes] = useState(false)
   const [trimStart, setTrimStart] = useState('00:00')
   const [trimEnd, setTrimEnd] = useState(info.duration ? fmtDuration(info.duration) : '')
   const isPlaylist = Boolean(info.isPlaylist)
   const isGallery = Boolean(info.isGallery || info.engine === 'gallery-dl')
+
+  useEffect(() => {
+    window.api.getSettings?.().then((s) => {
+      if (!s) return
+      if (s.sponsorBlock) setSponsorBlock(s.sponsorBlock)
+      if (s.embedAutoSubs) setAutoSubs(Boolean(s.embedAutoSubs))
+      if (s.embedSubs && s.embedSubs !== 'none') setSubtitles(s.embedSubs)
+      if (s.preferredVideoFormat) setVideoContainer(s.preferredVideoFormat)
+      if (s.preferredAudioFormat) setAudioFormat(s.preferredAudioFormat)
+    }).catch(() => {})
+  }, [])
 
   // Gallery-specific configuration states
   const [gallerySaveFmt, setGallerySaveFmt] = useState('folder') // 'folder' | 'cbz' | 'zip'
@@ -147,6 +167,12 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
     { value: 'all', label: t('subsAll', language) }
   ]
 
+  const sponsorBlockOptions = [
+    { value: 'none', label: t('sbNone', language) },
+    { value: 'sponsor', label: t('sbSponsor', language) },
+    { value: 'all', label: t('sbAll', language) }
+  ]
+
   const galleryFormatOptions = [
     { value: 'folder', label: t('galleryFmtFolder', language) },
     { value: 'cbz', label: t('galleryFmtCbz', language) },
@@ -188,6 +214,7 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
         writeDescription: writeDesc,
         writeMetadata: writeMeta,
         useArchive,
+        downloadPath: customDownloadPath.trim() || undefined,
         galleryCount: info.galleryCount || info.previewItems?.length
       })
     }
@@ -200,10 +227,16 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
     const baseConfig = {
       format,
       quality,
+      videoContainer: format === 'video' ? videoContainer : undefined,
+      audioFormat: format === 'audio' ? audioFormat : undefined,
       videoCodec: format === 'video' ? videoCodec : undefined,
       audioBitrate: format === 'audio' ? audioBitrate : undefined,
       subtitles: subtitles !== 'none' ? subtitles : undefined,
-      timeRange
+      autoSubs: subtitles !== 'none' ? autoSubs : undefined,
+      sponsorBlock: format === 'video' && sponsorBlock !== 'none' ? sponsorBlock : undefined,
+      downloadPath: customDownloadPath.trim() || undefined,
+      timeRange,
+      forceKeyframes: timeRange ? forceKeyframes : undefined
     }
 
     if (isPlaylist) {
@@ -496,6 +529,14 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
                     style={{ width: 76, textAlign: 'center', padding: '4px 6px', fontSize: 12 }}
                   />
                 </div>
+                <label className="inline-checkbox-label" style={{ marginLeft: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={forceKeyframes}
+                    onChange={(e) => setForceKeyframes(e.target.checked)}
+                  />
+                  <span>{t('optForceKeyframes', language)}</span>
+                </label>
               </div>
             )}
           </div>
@@ -592,6 +633,36 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
               </label>
             </div>
 
+            {/* Per-task Save Folder Override */}
+            <div className="task-folder-override-row">
+              <div className="task-folder-picker-group">
+                <FolderOpen size={14} className="text-sec" style={{ flexShrink: 0 }} />
+                <span className="task-folder-path" title={customDownloadPath || t('saveFolderDefault', language)}>
+                  {customDownloadPath || t('saveFolderDefault', language)}
+                </span>
+                <button
+                  type="button"
+                  className="batch-tool-btn"
+                  onClick={async () => {
+                    const f = await window.api.selectFolder?.()
+                    if (f) setCustomDownloadPath(f)
+                  }}
+                >
+                  <span>{t('btnChangeFolder', language)}</span>
+                </button>
+                {customDownloadPath && (
+                  <button
+                    type="button"
+                    className="batch-tool-btn"
+                    title={t('btnResetFolder', language)}
+                    onClick={() => setCustomDownloadPath('')}
+                  >
+                    <RotateCcw size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+
             <button
               type="button"
               className="btn btn-primary config-main-download-btn"
@@ -661,6 +732,59 @@ export default function ConfigCard({ info, onAdd, onCancel }) {
                     icon={FileText}
                   />
                 </div>
+              )}
+
+              {format === 'video' && (
+                <div className="config-select-col">
+                  <label className="config-field-label">{t('fieldSponsorBlock', language)}</label>
+                  <CustomSelect
+                    value={sponsorBlock}
+                    onChange={setSponsorBlock}
+                    options={sponsorBlockOptions}
+                    icon={ShieldOff}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Per-task folder & Auto-subtitles row */}
+            <div className="task-folder-override-row" style={{ width: '100%' }}>
+              <div className="task-folder-picker-group">
+                <FolderOpen size={14} className="text-sec" style={{ flexShrink: 0 }} />
+                <span className="task-folder-path" title={customDownloadPath || t('saveFolderDefault', language)}>
+                  {customDownloadPath || t('saveFolderDefault', language)}
+                </span>
+                <button
+                  type="button"
+                  className="batch-tool-btn"
+                  onClick={async () => {
+                    const f = await window.api.selectFolder?.()
+                    if (f) setCustomDownloadPath(f)
+                  }}
+                >
+                  <span>{t('btnChangeFolder', language)}</span>
+                </button>
+                {customDownloadPath && (
+                  <button
+                    type="button"
+                    className="batch-tool-btn"
+                    title={t('btnResetFolder', language)}
+                    onClick={() => setCustomDownloadPath('')}
+                  >
+                    <RotateCcw size={12} />
+                  </button>
+                )}
+              </div>
+
+              {format === 'video' && subtitles !== 'none' && (
+                <label className="inline-checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={autoSubs}
+                    onChange={(e) => setAutoSubs(e.target.checked)}
+                  />
+                  <span>{t('optAutoSubs', language)}</span>
+                </label>
               )}
             </div>
 

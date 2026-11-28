@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell, session } from 'electron'
+import { app, BrowserWindow, shell, session, clipboard } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
@@ -21,6 +21,8 @@ app.commandLine.appendSwitch('disable-gpu-shader-disk-cache')
 app.commandLine.appendSwitch('disable-gpu-process-crash-limit')
 
 let mainWindow
+let activeTaskQueue = null
+let clipboardInterval = null
 
 function createWindow(taskQueue) {
   mainWindow = new BrowserWindow({
@@ -66,13 +68,14 @@ function createWindow(taskQueue) {
     }
   })
 
-  // Intercept dropped URL navigation from external browsers / dragging
+  // Intercept dropped URL or file navigation from external browsers / Explorer
   const handleLinkNavigation = (event, navUrl) => {
-    if (navUrl && !navUrl.startsWith('http://localhost') && !navUrl.startsWith('file://')) {
-      event.preventDefault()
-      if (!mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('app:link-dropped', navUrl)
-      }
+    if (!navUrl) return
+    if (navUrl.startsWith('http://localhost')) return
+    if (navUrl.startsWith('file://') && navUrl.includes('renderer/index.html')) return
+    event.preventDefault()
+    if (!navUrl.startsWith('file://') && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('app:link-dropped', navUrl)
     }
   }
 
@@ -126,6 +129,7 @@ app.whenReady().then(() => {
   const accountManager = new AccountManager(binaryManager)
   const galleryConfigManager = new GalleryConfigManager(store, binaryManager, accountManager)
   const taskQueue = new TaskQueue(binaryManager, store, galleryConfigManager, accountManager)
+  activeTaskQueue = taskQueue
   const appUpdater = new AppUpdateManager(null, store)
   const pluginManager = new PluginManager()
 
@@ -143,6 +147,26 @@ app.whenReady().then(() => {
     galleryConfigManager
   )
 
+  // Optional Clipboard Monitor (polls only when enabled in Settings)
+  let lastClipboardText = ''
+  try {
+    lastClipboardText = (clipboard.readText() || '').trim()
+  } catch {}
+
+  clipboardInterval = setInterval(() => {
+    if (!store.getSetting('clipboardMonitor')) return
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    try {
+      const text = (clipboard.readText() || '').trim()
+      if (!text || text === lastClipboardText) return
+      lastClipboardText = text
+      const match = text.match(/^https?:\/\/[^\s"'<>]+$/i)
+      if (match) {
+        mainWindow.webContents.send('clipboard:url-detected', match[0])
+      }
+    } catch {}
+  }, 1200)
+
   // Background auto-check for updates after app startup
   const settings = store.getSettings()
   if (settings.autoUpdate !== false) {
@@ -159,6 +183,16 @@ app.whenReady().then(() => {
       appUpdater.setWindow(mainWindow)
     }
   })
+})
+
+app.on('before-quit', () => {
+  if (clipboardInterval) {
+    clearInterval(clipboardInterval)
+    clipboardInterval = null
+  }
+  if (activeTaskQueue) {
+    activeTaskQueue.shutdown()
+  }
 })
 
 app.on('window-all-closed', () => {

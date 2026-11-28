@@ -13,7 +13,10 @@ import {
   Film,
   Disc,
   FileText,
-  Image
+  Image,
+  FolderOpen,
+  ShieldOff,
+  RotateCcw
 } from 'lucide-react'
 import FluidWaveform from '../components/FluidWaveform'
 import ConfigCard from '../components/ConfigCard'
@@ -84,6 +87,8 @@ export default function AddPage({ onNav }) {
   const language = useStore((s) => s.language)
   const pendingUrl = useStore((s) => s.pendingUrl)
   const setPendingUrl = useStore((s) => s.setPendingUrl)
+  const pendingBatchUrls = useStore((s) => s.pendingBatchUrls)
+  const setPendingBatchUrls = useStore((s) => s.setPendingBatchUrls)
 
   // Mode: 'single' | 'batch'
   const [mode, setMode] = useState('single')
@@ -99,11 +104,14 @@ export default function AddPage({ onNav }) {
   // Batch mode states
   const [batchText, setBatchText] = useState('')
   const [batchSubmitting, setBatchSubmitting] = useState(false)
-  const [batchFormat, setBatchFormat] = useState('auto')
+  const [batchMediaType, setBatchMediaType] = useState('video') // 'video' | 'audio' (applies to yt-dlp links)
   const [batchQuality, setBatchQuality] = useState('best')
   const [batchVideoCodec, setBatchVideoCodec] = useState('default')
   const [batchAudioBitrate, setBatchAudioBitrate] = useState('320k')
   const [batchSubtitles, setBatchSubtitles] = useState('none')
+  const [batchAutoSubs, setBatchAutoSubs] = useState(false)
+  const [batchSponsorBlock, setBatchSponsorBlock] = useState('none')
+  const [batchDownloadPath, setBatchDownloadPath] = useState('')
   const [batchAllowPlaylists, setBatchAllowPlaylists] = useState(false)
 
   const validUrls = useMemo(() => extractUrlsFromText(batchText), [batchText])
@@ -149,6 +157,14 @@ export default function AddPage({ onNav }) {
   }, [validUrls])
 
   useEffect(() => {
+    window.api.getSettings?.().then((s) => {
+      if (!s) return
+      if (s.sponsorBlock) setBatchSponsorBlock(s.sponsorBlock)
+      if (s.embedAutoSubs) setBatchAutoSubs(Boolean(s.embedAutoSubs))
+    }).catch(() => {})
+  }, [])
+
+  useEffect(() => {
     if (pendingUrl) {
       setMode('single')
       setInfo(null)
@@ -158,6 +174,27 @@ export default function AddPage({ onNav }) {
       setPendingUrl(null)
     }
   }, [pendingUrl])
+
+  useEffect(() => {
+    if (Array.isArray(pendingBatchUrls) && pendingBatchUrls.length > 0) {
+      setInfo(null)
+      setAnalyzeErr(null)
+      setMode('batch')
+      setBatchText((prev) => {
+        const existing = extractUrlsFromText(prev)
+        const merged = [...existing]
+        const seen = new Set(existing)
+        for (const u of pendingBatchUrls) {
+          if (!seen.has(u)) {
+            seen.add(u)
+            merged.push(u)
+          }
+        }
+        return merged.join('\n')
+      })
+      setPendingBatchUrls(null)
+    }
+  }, [pendingBatchUrls])
 
   const analyze = async (targetUrl) => {
     const query = (targetUrl || url).trim()
@@ -286,18 +323,16 @@ export default function AddPage({ onNav }) {
 
       let itemEngine
       let itemFormat
-      if (batchFormat === 'auto') {
-        itemEngine = isKnownGallery ? 'gallery-dl' : 'yt-dlp'
-        itemFormat = isKnownGallery ? 'gallery' : 'video'
-      } else if (batchFormat === 'gallery') {
+      if (engine === 'gallery-dl') {
         itemEngine = 'gallery-dl'
         itemFormat = 'gallery'
-      } else if (batchFormat === 'audio') {
+      } else if (engine === 'yt-dlp') {
         itemEngine = 'yt-dlp'
-        itemFormat = 'audio'
+        itemFormat = batchMediaType === 'audio' ? 'audio' : 'video'
       } else {
-        itemEngine = 'yt-dlp'
-        itemFormat = 'video'
+        // Auto smart routing
+        itemEngine = isKnownGallery ? 'gallery-dl' : 'yt-dlp'
+        itemFormat = isKnownGallery ? 'gallery' : (batchMediaType === 'audio' ? 'audio' : 'video')
       }
 
       return {
@@ -313,6 +348,9 @@ export default function AddPage({ onNav }) {
           videoCodec: itemFormat === 'video' ? batchVideoCodec : undefined,
           audioBitrate: itemFormat === 'audio' ? batchAudioBitrate : undefined,
           subtitles: itemFormat === 'video' && batchSubtitles !== 'none' ? batchSubtitles : undefined,
+          autoSubs: itemFormat === 'video' && batchSubtitles !== 'none' ? batchAutoSubs : undefined,
+          sponsorBlock: itemFormat === 'video' && batchSponsorBlock !== 'none' ? batchSponsorBlock : undefined,
+          downloadPath: batchDownloadPath.trim() || undefined,
           allowPlaylists: batchAllowPlaylists,
           isPlaylist: false
         }
@@ -339,11 +377,9 @@ export default function AddPage({ onNav }) {
   }
 
   // Select options for batch settings
-  const formatOptions = [
-    { value: 'auto', label: t('formatAuto', language) },
+  const mediaTypeOptions = [
     { value: 'video', label: t('formatVideo', language) },
-    { value: 'audio', label: t('formatAudio', language) },
-    { value: 'gallery', label: t('formatGallery', language) }
+    { value: 'audio', label: t('formatAudio', language) }
   ]
 
   const qualityOptions = [
@@ -394,14 +430,14 @@ export default function AddPage({ onNav }) {
             {mode === 'batch' ? t('batchHeroSub', language) : t('addHeroSub', language)}
           </p>
 
-          {/* Engine Selector Pill (Auto / yt-dlp / gallery-dl) */}
-          <div className="engine-toggle-wrap">
+          {/* Unified Compact Controls Bar: Engine (left) + Mode Icons (right) */}
+          <div className="add-controls-bar">
             <div className="engine-toggle">
               <button
                 type="button"
                 className={`engine-toggle-btn ${engine === 'auto' ? 'active' : ''}`}
                 onClick={() => setEngine('auto')}
-                title="Автоматический выбор движка с каскадным переключением"
+                title={language === 'ru' ? 'Автоматический выбор движка' : 'Automatic engine detection'}
               >
                 <Sparkles size={13} />
                 <span>{t('engineAuto', language)}</span>
@@ -410,7 +446,7 @@ export default function AddPage({ onNav }) {
                 type="button"
                 className={`engine-toggle-btn ${engine === 'yt-dlp' ? 'active' : ''}`}
                 onClick={() => setEngine('yt-dlp')}
-                title="Принудительно yt-dlp (Видео / Аудио)"
+                title={language === 'ru' ? 'Принудительно yt-dlp (Видео / Аудио)' : 'Force yt-dlp (Video / Audio)'}
               >
                 <Video size={13} />
                 <span>{t('engineYtdlp', language)}</span>
@@ -419,38 +455,29 @@ export default function AddPage({ onNav }) {
                 type="button"
                 className={`engine-toggle-btn ${engine === 'gallery-dl' ? 'active' : ''}`}
                 onClick={() => setEngine('gallery-dl')}
-                title="Принудительно gallery-dl (Галереи / Арты / Манга)"
+                title={language === 'ru' ? 'Принудительно gallery-dl (Галереи / Арты / Манга)' : 'Force gallery-dl (Galleries / Art / Manga)'}
               >
                 <Image size={13} />
                 <span>{t('engineGalleryDl', language)}</span>
               </button>
             </div>
-          </div>
 
-          {/* Mode Switcher Toggle with Sliding Pill */}
-          <div className="add-mode-toggle-wrap">
-            <div className="add-mode-toggle">
-              <div
-                className="add-mode-indicator"
-                style={{
-                  transform: mode === 'single' ? 'translateX(0%)' : 'translateX(100%)'
-                }}
-              />
+            <div className="add-mode-icons" role="tablist" aria-label="Input mode">
               <button
                 type="button"
-                className={`add-mode-btn ${mode === 'single' ? 'active' : ''}`}
+                className={`add-mode-icon-btn ${mode === 'single' ? 'active' : ''}`}
                 onClick={() => setMode('single')}
+                title={t('modeSingle', language)}
               >
-                <LinkIcon size={14} />
-                <span>{t('modeSingle', language)}</span>
+                <LinkIcon size={15} />
               </button>
               <button
                 type="button"
-                className={`add-mode-btn ${mode === 'batch' ? 'active' : ''}`}
+                className={`add-mode-icon-btn ${mode === 'batch' ? 'active' : ''}`}
                 onClick={() => setMode('batch')}
+                title={t('modeBatch', language)}
               >
-                <ListPlus size={14} />
-                <span>{t('modeBatch', language)}</span>
+                <ListPlus size={15} />
               </button>
             </div>
           </div>
@@ -462,18 +489,19 @@ export default function AddPage({ onNav }) {
               {mode === 'single' && (
                 <div className="add-input-card">
                   <div className="add-input-row">
-                    <div className="add-input-wrapper">
-                      <LinkIcon size={18} className="add-input-icon" />
-                      <input
-                        id="url-input"
-                        className="add-input"
-                        placeholder={t('urlPlaceholder', language)}
-                        value={url}
-                        onChange={(e) => setUrl(e.target.value)}
-                        onKeyDown={handleKey}
-                        disabled={analyzing}
-                        autoFocus
-                      />
+                    <LinkIcon size={17} className="add-input-icon" />
+                    <input
+                      id="url-input"
+                      className="add-input"
+                      placeholder={t('urlPlaceholder', language)}
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      onKeyDown={handleKey}
+                      disabled={analyzing}
+                      autoFocus
+                    />
+
+                    <div className="add-input-trailing">
                       {url ? (
                         <button
                           type="button"
@@ -496,26 +524,26 @@ export default function AddPage({ onNav }) {
                           <span>{t('btnPaste', language)}</span>
                         </button>
                       )}
-                    </div>
 
-                    <button
-                      id="analyze-btn"
-                      className="btn btn-primary add-analyze-btn"
-                      onClick={() => analyze()}
-                      disabled={analyzing || !url.trim()}
-                    >
-                      {analyzing ? (
-                        <>
-                          <Loader2 size={16} className="spin" />
-                          <span>{t('btnAnalyzing', language)}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles size={16} />
-                          <span>{t('btnAnalyze', language)}</span>
-                        </>
-                      )}
-                    </button>
+                      <button
+                        id="analyze-btn"
+                        className="btn btn-primary add-analyze-btn"
+                        onClick={() => analyze()}
+                        disabled={analyzing || !url.trim()}
+                      >
+                        {analyzing ? (
+                          <>
+                            <Loader2 size={15} className="spin" />
+                            <span>{t('btnAnalyzing', language)}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles size={15} />
+                            <span>{t('btnAnalyze', language)}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Analyzing Live Status Pill (appears inside without shifting container height) */}
@@ -548,7 +576,7 @@ export default function AddPage({ onNav }) {
                     <div className="batch-counter-wrap">
                       <span className={`batch-counter-badge ${validUrls.length > 0 ? 'has-links' : ''}`}>
                         {formatBatchCount(validUrls.length, language)}
-                        {validUrls.length > 0 && batchFormat === 'auto' && batchUrlStats.galleries > 0 && batchUrlStats.videos > 0 && (
+                        {validUrls.length > 0 && engine === 'auto' && batchUrlStats.galleries > 0 && batchUrlStats.videos > 0 && (
                           <span style={{ opacity: 0.85, marginLeft: 6, fontWeight: 500 }}>
                             ({batchUrlStats.videos} {language === 'ru' ? 'видео' : 'video'}, {batchUrlStats.galleries} {language === 'ru' ? 'галерей' : 'galleries'})
                           </span>
@@ -595,64 +623,123 @@ export default function AddPage({ onNav }) {
                     />
                   </div>
 
-                  {/* Batch Configuration Strip with 2-Column Responsive Grid */}
+                  {/* Batch Configuration Strip (driven by top engine selector — no duplicate engine picker) */}
                   <div className="batch-config-strip">
-                    <div className="batch-config-grid">
-                      <div className="batch-select-col">
-                        <label className="batch-field-label">{t('fieldFormat', language)}</label>
-                        <CustomSelect
-                          value={batchFormat}
-                          onChange={setBatchFormat}
-                          options={formatOptions}
-                          icon={batchFormat === 'auto' ? Sparkles : batchFormat === 'video' ? Video : batchFormat === 'audio' ? Music : Image}
-                        />
+                    {engine !== 'gallery-dl' && (
+                      <div className="batch-config-grid">
+                        <div className="batch-select-col">
+                          <label className="batch-field-label">{t('fieldFormat', language)}</label>
+                          <CustomSelect
+                            value={batchMediaType}
+                            onChange={setBatchMediaType}
+                            options={mediaTypeOptions}
+                            icon={batchMediaType === 'audio' ? Music : Video}
+                          />
+                        </div>
+
+                        {batchMediaType === 'video' && (
+                          <div className="batch-select-col">
+                            <label className="batch-field-label">{t('fieldQuality', language)}</label>
+                            <CustomSelect
+                              value={batchQuality}
+                              onChange={setBatchQuality}
+                              options={qualityOptions}
+                            />
+                          </div>
+                        )}
+
+                        {batchMediaType === 'video' && (
+                          <div className="batch-select-col">
+                            <label className="batch-field-label">{t('fieldVideoCodec', language)}</label>
+                            <CustomSelect
+                              value={batchVideoCodec}
+                              onChange={setBatchVideoCodec}
+                              options={codecOptions}
+                              icon={Film}
+                            />
+                          </div>
+                        )}
+
+                        {batchMediaType === 'audio' && (
+                          <div className="batch-select-col">
+                            <label className="batch-field-label">{t('fieldAudioBitrate', language)}</label>
+                            <CustomSelect
+                              value={batchAudioBitrate}
+                              onChange={setBatchAudioBitrate}
+                              options={bitrateOptions}
+                              icon={Disc}
+                            />
+                          </div>
+                        )}
+
+                        {batchMediaType === 'video' && (
+                          <div className="batch-select-col">
+                            <label className="batch-field-label">{t('fieldSubtitles', language)}</label>
+                            <CustomSelect
+                              value={batchSubtitles}
+                              onChange={setBatchSubtitles}
+                              options={subtitleOptions}
+                              icon={FileText}
+                            />
+                          </div>
+                        )}
+
+                        {batchMediaType === 'video' && (
+                          <div className="batch-select-col">
+                            <label className="batch-field-label">{t('fieldSponsorBlock', language)}</label>
+                            <CustomSelect
+                              value={batchSponsorBlock}
+                              onChange={setBatchSponsorBlock}
+                              options={[
+                                { value: 'none', label: t('sbNone', language) },
+                                { value: 'sponsor', label: t('sbSponsor', language) },
+                                { value: 'all', label: t('sbAll', language) }
+                              ]}
+                              icon={ShieldOff}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Batch Extra Row: Auto-subs + Save folder override */}
+                    <div className="task-folder-override-row" style={{ marginTop: engine !== 'gallery-dl' ? 4 : 0 }}>
+                      <div className="task-folder-picker-group">
+                        <FolderOpen size={14} className="text-sec" style={{ flexShrink: 0 }} />
+                        <span className="task-folder-path" title={batchDownloadPath || t('saveFolderDefault', language)}>
+                          {batchDownloadPath || t('saveFolderDefault', language)}
+                        </span>
+                        <button
+                          type="button"
+                          className="batch-tool-btn"
+                          onClick={async () => {
+                            const f = await window.api.selectFolder?.()
+                            if (f) setBatchDownloadPath(f)
+                          }}
+                        >
+                          <span>{t('btnChangeFolder', language)}</span>
+                        </button>
+                        {batchDownloadPath && (
+                          <button
+                            type="button"
+                            className="batch-tool-btn"
+                            title={t('btnResetFolder', language)}
+                            onClick={() => setBatchDownloadPath('')}
+                          >
+                            <RotateCcw size={12} />
+                          </button>
+                        )}
                       </div>
 
-                      {(batchFormat === 'auto' || batchFormat === 'video') && (
-                        <div className="batch-select-col">
-                          <label className="batch-field-label">{t('fieldQuality', language)}</label>
-                          <CustomSelect
-                            value={batchQuality}
-                            onChange={setBatchQuality}
-                            options={qualityOptions}
+                      {engine !== 'gallery-dl' && batchMediaType === 'video' && batchSubtitles !== 'none' && (
+                        <label className="inline-checkbox-label">
+                          <input
+                            type="checkbox"
+                            checked={batchAutoSubs}
+                            onChange={(e) => setBatchAutoSubs(e.target.checked)}
                           />
-                        </div>
-                      )}
-
-                      {(batchFormat === 'auto' || batchFormat === 'video') && (
-                        <div className="batch-select-col">
-                          <label className="batch-field-label">{t('fieldVideoCodec', language)}</label>
-                          <CustomSelect
-                            value={batchVideoCodec}
-                            onChange={setBatchVideoCodec}
-                            options={codecOptions}
-                            icon={Film}
-                          />
-                        </div>
-                      )}
-
-                      {batchFormat === 'audio' && (
-                        <div className="batch-select-col">
-                          <label className="batch-field-label">{t('fieldAudioBitrate', language)}</label>
-                          <CustomSelect
-                            value={batchAudioBitrate}
-                            onChange={setBatchAudioBitrate}
-                            options={bitrateOptions}
-                            icon={Disc}
-                          />
-                        </div>
-                      )}
-
-                      {(batchFormat === 'auto' || batchFormat === 'video') && (
-                        <div className="batch-select-col">
-                          <label className="batch-field-label">{t('fieldSubtitles', language)}</label>
-                          <CustomSelect
-                            value={batchSubtitles}
-                            onChange={setBatchSubtitles}
-                            options={subtitleOptions}
-                            icon={FileText}
-                          />
-                        </div>
+                          <span>{t('optAutoSubs', language)}</span>
+                        </label>
                       )}
                     </div>
 

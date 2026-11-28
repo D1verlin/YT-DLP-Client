@@ -9,7 +9,11 @@ import {
   AlertCircle,
   Clock,
   Zap,
-  Filter
+  Filter,
+  Pause,
+  Play,
+  RotateCcw,
+  XCircle
 } from 'lucide-react'
 import useStore from '../store/useStore'
 import DownloadCard from '../components/DownloadCard'
@@ -20,6 +24,8 @@ export default function QueuePage({ onNav }) {
   const tasks = useStore((s) => s.tasks)
   const setTasks = useStore((s) => s.setTasks)
   const clearCompletedTasks = useStore((s) => s.clearCompletedTasks)
+  const isQueuePaused = useStore((s) => s.isQueuePaused)
+  const setIsQueuePaused = useStore((s) => s.setIsQueuePaused)
   const lang = useStore((s) => s.language)
 
   const [filterTab, setFilterTab] = useState('all') // 'all' | 'active' | 'completed' | 'errors'
@@ -44,7 +50,7 @@ export default function QueuePage({ onNav }) {
     [tasks]
   )
   const errorTasks = useMemo(
-    () => tasks.filter((t) => t.status === 'error' || t.status === 'cancelled'),
+    () => tasks.filter((t) => t.status === 'error' || t.status === 'cancelled' || t.partial),
     [tasks]
   )
   const totalSpeed = useMemo(() => calculateTotalSpeed(tasks), [tasks])
@@ -58,7 +64,7 @@ export default function QueuePage({ onNav }) {
     } else if (filterTab === 'completed') {
       list = list.filter((t) => t.status === 'completed')
     } else if (filterTab === 'errors') {
-      list = list.filter((t) => t.status === 'error' || t.status === 'cancelled')
+      list = list.filter((t) => t.status === 'error' || t.status === 'cancelled' || t.partial)
     }
 
     if (searchQuery.trim()) {
@@ -80,6 +86,23 @@ export default function QueuePage({ onNav }) {
     clearCompletedTasks()
   }
 
+  const handleToggleQueuePause = async () => {
+    const next = !isQueuePaused
+    setIsQueuePaused(next)
+    await window.api.setQueuePaused?.(next)
+  }
+
+  const handleRetryAllFailed = async () => {
+    await window.api.retryAllFailedDownloads?.()
+  }
+
+  const handleCancelAll = async () => {
+    if (activeTasks.length > 1) {
+      if (!window.confirm(t('confirmCancelAll', lang, { count: activeTasks.length }))) return
+    }
+    await window.api.cancelAllDownloads?.()
+  }
+
   return (
     <div className="page-content queue-page-v2">
       {/* ── Top Header Row ────────────────────────────────────────────── */}
@@ -87,6 +110,12 @@ export default function QueuePage({ onNav }) {
         <div className="queue-title-wrap">
           <h1 className="queue-page-title">{t('queueTitle', lang)}</h1>
           <span className="queue-badge-total">{tasks.length}</span>
+          {isQueuePaused && (
+            <span className="queue-paused-pill">
+              <Pause size={11} />
+              <span>{t('queuePausedBadge', lang)}</span>
+            </span>
+          )}
         </div>
 
         <div className="queue-header-actions">
@@ -208,8 +237,41 @@ export default function QueuePage({ onNav }) {
 
           {/* Right Toolbar: Bulk Actions & Search */}
           <div className="queue-toolbar-right">
-            {completedTasks.length > 0 && (
-              <div className="queue-bulk-actions">
+            <div className="queue-bulk-actions">
+              {(activeTasks.length > 0 || isQueuePaused) && (
+                <button
+                  className={`queue-bulk-btn ${isQueuePaused ? 'active-resume' : ''}`}
+                  onClick={handleToggleQueuePause}
+                  title={isQueuePaused ? t('btnResumeQueue', lang) : t('btnPauseQueue', lang)}
+                >
+                  {isQueuePaused ? <Play size={13} /> : <Pause size={13} />}
+                  <span>{isQueuePaused ? t('btnResumeQueue', lang) : t('btnPauseQueue', lang)}</span>
+                </button>
+              )}
+
+              {errorTasks.length > 0 && (
+                <button
+                  className="queue-bulk-btn"
+                  onClick={handleRetryAllFailed}
+                  title={t('btnRetryAllFailed', lang)}
+                >
+                  <RotateCcw size={13} />
+                  <span>{t('btnRetryAllFailed', lang)}</span>
+                </button>
+              )}
+
+              {activeTasks.length > 0 && (
+                <button
+                  className="queue-bulk-btn danger"
+                  onClick={handleCancelAll}
+                  title={t('btnCancelAll', lang)}
+                >
+                  <XCircle size={13} />
+                  <span>{t('btnCancelAll', lang)}</span>
+                </button>
+              )}
+
+              {completedTasks.length > 0 && (
                 <button
                   className="queue-bulk-btn danger"
                   onClick={handleClearCompleted}
@@ -218,8 +280,8 @@ export default function QueuePage({ onNav }) {
                   <Trash2 size={13} />
                   <span>{t('btnClearCompleted', lang)}</span>
                 </button>
-              </div>
-            )}
+              )}
+            </div>
 
             {/* Quick Search */}
             <div className="queue-search-box">

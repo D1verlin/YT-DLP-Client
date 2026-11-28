@@ -31,8 +31,12 @@ const api = {
   startDownload: (options) => ipcRenderer.invoke('download:start', options),
   startBatchDownload: (items) => ipcRenderer.invoke('download:batch', items),
   cancelDownload: (id) => ipcRenderer.invoke('download:cancel', id),
+  cancelAllDownloads: () => ipcRenderer.invoke('download:cancelAll'),
   retryDownload: (id) => ipcRenderer.invoke('download:retry', id),
-  removeDownload: (id) => ipcRenderer.invoke('download:remove', id),
+  retryAllFailedDownloads: () => ipcRenderer.invoke('download:retryAllFailed'),
+  setQueuePaused: (paused) => ipcRenderer.invoke('download:setQueuePaused', paused),
+  getQueuePaused: () => ipcRenderer.invoke('download:getQueuePaused'),
+  removeDownload: (id, deleteFile = false) => ipcRenderer.invoke('download:remove', id, deleteFile),
   clearCompletedDownloads: () => ipcRenderer.invoke('download:clearCompleted'),
   getTasks: () => ipcRenderer.invoke('tasks:get'),
   syncFiles: () => ipcRenderer.invoke('tasks:syncFiles'),
@@ -45,6 +49,16 @@ const api = {
     const listener = (_, data) => callback(data)
     ipcRenderer.on('task:update', listener)
     return () => ipcRenderer.removeListener('task:update', listener)
+  },
+  onQueueStateChange: (callback) => {
+    const listener = (_, state) => callback(state)
+    ipcRenderer.on('queue:state', listener)
+    return () => ipcRenderer.removeListener('queue:state', listener)
+  },
+  onClipboardUrl: (callback) => {
+    const listener = (_, url) => callback(url)
+    ipcRenderer.on('clipboard:url-detected', listener)
+    return () => ipcRenderer.removeListener('clipboard:url-detected', listener)
   },
 
   // Settings
@@ -96,6 +110,9 @@ const api = {
 
   // Account Management & Auth
   getAccounts: () => ipcRenderer.invoke('accounts:list'),
+  openAccountLogin: (serviceId) => ipcRenderer.invoke('accounts:openLogin', serviceId),
+  connectAccountBrowser: (serviceId, browserName) => ipcRenderer.invoke('accounts:connectBrowser', serviceId, browserName),
+  importAccountCookieFile: (serviceId, filePath) => ipcRenderer.invoke('accounts:importCookieFile', serviceId, filePath),
   loginAccountBrowser: (serviceId) => ipcRenderer.invoke('accounts:loginBrowser', serviceId),
   loginAccountOAuth: (serviceId) => ipcRenderer.invoke('accounts:loginOAuth', serviceId),
   saveAccountCredentials: (serviceId, creds) => ipcRenderer.invoke('accounts:saveCredentials', serviceId, creds),

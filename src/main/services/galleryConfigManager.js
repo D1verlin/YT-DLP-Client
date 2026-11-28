@@ -38,7 +38,10 @@ export class GalleryConfigManager {
     const ffmpegPath = this.binaryManager.getFfmpegPath()
 
     // ── Base & Directory Templates ───────────────────────────────────────────
-    const baseDir = settings.downloadPath || app.getPath('downloads')
+    const baseDir =
+      taskOverrides.downloadPath && taskOverrides.downloadPath.trim()
+        ? taskOverrides.downloadPath.trim()
+        : settings.downloadPath || app.getPath('downloads')
     let dirTpl = taskOverrides.dirTemplate || settings.galleryDirTemplate || '{category}/{author}'
     const fileTpl = taskOverrides.fileTemplate || settings.galleryFileTemplate || '{filename}.{extension}'
 
@@ -132,7 +135,7 @@ export class GalleryConfigManager {
 
     // ── Global Cookies Fallback ──────────────────────────────────────────────
     if (settings.cookiesFromBrowser && settings.cookiesFromBrowser.trim()) {
-      conf.extractor.cookies = `browser:${settings.cookiesFromBrowser.trim()}`
+      conf.extractor.cookies = [settings.cookiesFromBrowser.trim()]
     } else if (settings.cookiesFilePath && existsSync(settings.cookiesFilePath)) {
       conf.extractor.cookies = settings.cookiesFilePath
     }
@@ -149,9 +152,12 @@ export class GalleryConfigManager {
     for (const acc of accounts) {
       const serviceConf = {}
       const cookiePath = this.accountManager.getCookiesPath(acc.id)
+      const browserSrc = this.accountManager.getBrowserSource?.(acc.id)
       const creds = this.accountManager.getCredentials(acc.id)
 
-      if (cookiePath && existsSync(cookiePath)) {
+      if (browserSrc) {
+        serviceConf.cookies = [browserSrc]
+      } else if (cookiePath && existsSync(cookiePath)) {
         serviceConf.cookies = cookiePath
       }
 

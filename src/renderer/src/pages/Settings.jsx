@@ -116,9 +116,12 @@ export default function SettingsPage() {
     preferredVideoFormat: 'mp4',
     preferredAudioFormat: 'mp3',
     embedSubs: 'none',
+    embedAutoSubs: false,
+    sponsorBlock: 'none',
     notifyOnComplete: true,
     soundOnComplete: false,
     autoOpenFolder: false,
+    clipboardMonitor: false,
     retries: 3,
     socketTimeout: 30,
     customUserAgent: '',
@@ -152,8 +155,12 @@ export default function SettingsPage() {
   const [loadingAccounts, setLoadingAccounts] = useState(false)
   const [credModal, setCredModal] = useState(null)
   const [credForm, setCredForm] = useState({})
+  const [browserAuthModal, setBrowserAuthModal] = useState(null)
+  const [selectedAuthBrowser, setSelectedAuthBrowser] = useState('firefox')
+  const [browserAuthError, setBrowserAuthError] = useState(null)
 
-  // App OTA Updater state
+  // App version & OTA Updater state
+  const [appVersion, setAppVersion] = useState('')
   const [updaterState, setUpdaterState] = useState({
     status: 'idle',
     currentVersion: '',
@@ -197,6 +204,10 @@ export default function SettingsPage() {
     })
     loadBinInfo()
     loadAccounts()
+
+    window.api.getVersion?.().then((v) => {
+      if (v) setAppVersion(v)
+    }).catch(() => {})
 
     window.api.getAppUpdateState?.().then((st) => {
       if (st) setUpdaterState(st)
@@ -324,12 +335,40 @@ export default function SettingsPage() {
     }
   }
 
-  const handleLoginBrowser = async (serviceId) => {
+  const handleLoginBrowser = async (acc) => {
+    setBrowserAuthError(null)
+    setSelectedAuthBrowser(cfg?.cookiesFromBrowser || 'firefox')
+    setBrowserAuthModal(acc)
     try {
-      await window.api.loginAccountBrowser?.(serviceId)
-      await loadAccounts()
+      await window.api.openAccountLogin?.(acc.id)
     } catch (e) {
-      console.error('Browser login error:', e)
+      console.error('External browser open error:', e)
+    }
+  }
+
+  const handleConnectBrowserSession = async () => {
+    if (!browserAuthModal || !selectedAuthBrowser) return
+    setBrowserAuthError(null)
+    const res = await window.api.connectAccountBrowser?.(browserAuthModal.id, selectedAuthBrowser)
+    if (res?.success) {
+      setBrowserAuthModal(null)
+      await loadAccounts()
+    } else {
+      setBrowserAuthError(res?.error || 'Error')
+    }
+  }
+
+  const handleImportAccountCookieFile = async () => {
+    if (!browserAuthModal) return
+    setBrowserAuthError(null)
+    const filePath = await window.api.selectFile?.([{ name: 'Netscape Cookies', extensions: ['txt'] }])
+    if (!filePath) return
+    const res = await window.api.importAccountCookieFile?.(browserAuthModal.id, filePath)
+    if (res?.success) {
+      setBrowserAuthModal(null)
+      await loadAccounts()
+    } else {
+      setBrowserAuthError(res?.error || 'Error')
     }
   }
 
@@ -717,6 +756,12 @@ export default function SettingsPage() {
                     checked={Boolean(cfg.autoOpenFolder)}
                     onChange={(val) => set('autoOpenFolder', val)}
                   />
+                  <ToggleSwitch
+                    title={t('optClipboardMonitor', lang)}
+                    desc={t('optClipboardMonitorDesc', lang)}
+                    checked={Boolean(cfg.clipboardMonitor)}
+                    onChange={(val) => set('clipboardMonitor', val)}
+                  />
                 </div>
               </div>
             </div>
@@ -945,18 +990,41 @@ export default function SettingsPage() {
                     checked={Boolean(cfg.addMetadata)}
                     onChange={(val) => set('addMetadata', val)}
                   />
+                  <ToggleSwitch
+                    title={t('optAutoSubsTitle', lang)}
+                    desc={t('optAutoSubsDesc', lang)}
+                    checked={Boolean(cfg.embedAutoSubs)}
+                    onChange={(val) => set('embedAutoSubs', val)}
+                  />
                 </div>
 
-                {/* Subtitles */}
-                <div className="settings-subs-picker" style={{ marginTop: 12 }}>
-                  <span className="control-title">{t('optEmbedSubs', lang)}</span>
-                  <div style={{ maxWidth: 360, marginTop: 6 }}>
-                    <CustomSelect
-                      value={cfg.embedSubs || 'none'}
-                      onChange={(val) => set('embedSubs', val)}
-                      options={SUBS_OPTIONS}
-                      icon={FileCode}
-                    />
+                {/* Subtitles & SponsorBlock */}
+                <div className="settings-two-col-grid" style={{ marginTop: 12 }}>
+                  <div className="settings-subs-picker">
+                    <span className="control-title">{t('optEmbedSubs', lang)}</span>
+                    <div style={{ marginTop: 6 }}>
+                      <CustomSelect
+                        value={cfg.embedSubs || 'none'}
+                        onChange={(val) => set('embedSubs', val)}
+                        options={SUBS_OPTIONS}
+                        icon={FileCode}
+                      />
+                    </div>
+                  </div>
+                  <div className="settings-subs-picker">
+                    <span className="control-title">{t('sponsorBlockSettingsTitle', lang)}</span>
+                    <div style={{ marginTop: 6 }}>
+                      <CustomSelect
+                        value={cfg.sponsorBlock || 'none'}
+                        onChange={(val) => set('sponsorBlock', val)}
+                        options={[
+                          { value: 'none', label: t('sbNone', lang) },
+                          { value: 'sponsor', label: t('sbSponsor', lang) },
+                          { value: 'all', label: t('sbAll', lang) }
+                        ]}
+                        icon={ShieldCheck}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1190,7 +1258,7 @@ export default function SettingsPage() {
                                   <button
                                     type="button"
                                     className="btn btn-secondary btn-sm"
-                                    onClick={() => handleLoginBrowser(acc.id)}
+                                    onClick={() => handleLoginBrowser(acc)}
                                     title={t('browserLoginHint', lang)}
                                   >
                                     <Globe size={13} />
@@ -1215,7 +1283,7 @@ export default function SettingsPage() {
                                   <button
                                     type="button"
                                     className="btn btn-secondary btn-sm"
-                                    onClick={() => handleLoginBrowser(acc.id)}
+                                    onClick={() => handleLoginBrowser(acc)}
                                     title={t('browserLoginHint', lang)}
                                   >
                                     <Globe size={13} />
@@ -1618,206 +1686,204 @@ export default function SettingsPage() {
              ══════════════════════════════════════════════════════════════ */}
           {activeTab === 'about' && (
             <div className="settings-section-card animate-fade">
-              {/* App Monolithic Hero Banner */}
+              <h2 className="section-card-title">
+                <Info size={18} />
+                <span>{t('catAbout', lang)}</span>
+              </h2>
+
+              {/* Unified App Identity Card (single source of truth for app version) */}
               <div className="about-hero-box">
                 <img src={logoSvg} alt="App Logo" className="about-hero-logo" />
                 <div className="about-hero-details">
-                  <h3 className="about-hero-title">{t('aboutClientTitle', lang)}</h3>
-                  <div className="about-hero-pills">
-                    <span className="about-pill">{t('aboutVersion', lang)}</span>
+                  <div className="about-hero-headline">
+                    <h3 className="about-hero-title">{t('aboutClientTitle', lang)}</h3>
+                    {(appVersion || updaterState.currentVersion) && (
+                      <span className="about-pill accent">
+                        v{appVersion || updaterState.currentVersion}
+                      </span>
+                    )}
                   </div>
+                  <p className="about-desc-text">
+                    {t('aboutDesc', lang)}
+                  </p>
                 </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm about-github-btn"
+                  onClick={handleOpenReleasePage}
+                  title={t('otaOpenGitHub', lang)}
+                >
+                  <ExternalLink size={13} />
+                  <span>GitHub</span>
+                </button>
               </div>
 
-              <p className="about-desc-text">
-                {t('aboutDesc', lang)}
-              </p>
-
-              {/* ── OTA App Updates (GitHub Releases) ─────────────────────────── */}
-              <div className="about-ota-card">
-                <div className="about-ota-top">
-                  <div className="about-ota-badge-icon">
-                    <Sparkles size={16} />
+              {/* ── Updates Section ────────────────────────────────────────── */}
+              <div className="about-card-block">
+                <div className="about-card-header">
+                  <div className="about-card-header-text">
+                    <span className="control-title">{t('otaTitle', lang)}</span>
+                    <span className="control-desc">{t('otaDesc', lang)}</span>
                   </div>
-                  <div className="about-ota-main-info">
-                    <div className="about-ota-headline">
-                      <span className="about-ota-title">{t('otaTitle', lang)}</span>
-                      <span className="about-ota-pill">
-                        v{updaterState.currentVersion || '1.1.0'}
+
+                  {updaterState.status !== 'available' && updaterState.status !== 'downloaded' && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={updaterState.status === 'checking' || updaterState.status === 'downloading'}
+                      onClick={handleCheckAppUpdate}
+                    >
+                      <RefreshCw size={13} className={updaterState.status === 'checking' ? 'spin-anim' : ''} />
+                      <span>
+                        {updaterState.status === 'checking' ? t('otaChecking', lang) : t('otaCheckBtn', lang)}
                       </span>
-                    </div>
-                    <span className="about-ota-desc">{t('otaDesc', lang)}</span>
-                  </div>
-
-                  <div className="about-ota-top-actions">
-                    {updaterState.updateInfo?.htmlUrl && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={handleOpenReleasePage}
-                        title={t('otaOpenGitHub', lang)}
-                      >
-                        <ExternalLink size={13} />
-                        <span>GitHub</span>
-                      </button>
-                    )}
-                    {updaterState.status !== 'available' && updaterState.status !== 'downloaded' && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={updaterState.status === 'checking' || updaterState.status === 'downloading'}
-                        onClick={handleCheckAppUpdate}
-                      >
-                        <RefreshCw size={13} className={updaterState.status === 'checking' ? 'spin-anim' : ''} />
-                        <span>
-                          {updaterState.status === 'checking' ? t('otaChecking', lang) : t('otaCheckBtn', lang)}
-                        </span>
-                      </button>
-                    )}
-                  </div>
+                    </button>
+                  )}
                 </div>
 
-                {/* Status Indicator & Actions Panel */}
-                <div className="about-ota-body">
-                  {updaterState.status === 'checking' && (
-                    <div className="ota-status-banner checking">
-                      <RefreshCw size={14} className="spin-anim" />
-                      <span>{t('otaChecking', lang)}</span>
-                    </div>
-                  )}
-
-                  {updaterState.status === 'not-available' && (
-                    <div className="ota-status-banner success">
-                      <CheckCircle2 size={15} />
-                      <div className="ota-status-text">
-                        <span className="ota-status-title">{t('otaLatest', lang)}</span>
-                        <span className="ota-status-subtitle">
-                          {lang === 'en' ? 'You are using the latest version' : 'Установлена самая свежая версия программы'} (v{updaterState.latestVersion || updaterState.currentVersion})
-                        </span>
+                {/* Dynamic Update Status */}
+                {updaterState.status !== 'idle' && (
+                  <div className="about-ota-body">
+                    {updaterState.status === 'checking' && (
+                      <div className="ota-status-banner checking">
+                        <RefreshCw size={14} className="spin-anim" />
+                        <span>{t('otaChecking', lang)}</span>
                       </div>
-                    </div>
-                  )}
+                    )}
 
-                  {updaterState.status === 'available' && (
-                    <div className="ota-update-available-panel">
-                      <div className="ota-available-banner">
-                        <div className="ota-available-info">
-                          <div className="ota-available-tag">
-                            <Sparkles size={13} />
-                            <span>{t('otaAvailable', lang)}: <strong>v{updaterState.latestVersion}</strong></span>
+                    {updaterState.status === 'not-available' && (
+                      <div className="ota-status-banner success">
+                        <CheckCircle2 size={15} />
+                        <div className="ota-status-text">
+                          <span className="ota-status-title">{t('otaLatest', lang)}</span>
+                          <span className="ota-status-subtitle">
+                            {lang === 'en' ? 'You are using the latest version' : 'Установлена самая свежая версия программы'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {updaterState.status === 'available' && (
+                      <div className="ota-update-available-panel">
+                        <div className="ota-available-banner">
+                          <div className="ota-available-info">
+                            <div className="ota-available-tag">
+                              <Sparkles size={13} />
+                              <span>{t('otaAvailable', lang)}: <strong>v{updaterState.latestVersion}</strong></span>
+                            </div>
+                            {updaterState.updateInfo?.releaseDate && (
+                              <span className="ota-available-date">
+                                {new Date(updaterState.updateInfo.releaseDate).toLocaleDateString()}
+                              </span>
+                            )}
                           </div>
-                          {updaterState.updateInfo?.releaseDate && (
-                            <span className="ota-available-date">
-                              {new Date(updaterState.updateInfo.releaseDate).toLocaleDateString()}
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm ota-action-btn"
+                            onClick={handleDownloadAppUpdate}
+                          >
+                            <Download size={14} />
+                            <span>{t('otaDownloadBtn', lang)}</span>
+                          </button>
+                        </div>
+
+                        {updaterState.updateInfo?.releaseNotes && (
+                          <div className="ota-notes-container">
+                            <div className="ota-notes-header">
+                              <span>{t('otaReleaseNotes', lang)}</span>
+                            </div>
+                            <div className="ota-notes-box">
+                              {updaterState.updateInfo.releaseNotes}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {updaterState.status === 'downloading' && updaterState.progress && (
+                      <div className="ota-progress-box">
+                        <div className="ota-progress-meta">
+                          <span className="ota-progress-label">
+                            <Download size={13} />
+                            {t('otaDownloading', lang)}
+                          </span>
+                          <span className="ota-progress-percent">{updaterState.progress.percent}%</span>
+                        </div>
+                        <div className="ota-progress-track">
+                          <div
+                            className="ota-progress-fill"
+                            style={{ width: `${Math.max(4, Math.min(100, updaterState.progress.percent))}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {updaterState.status === 'downloaded' && (
+                      <div className="ota-status-banner downloaded">
+                        <div className="ota-status-left">
+                          <CheckCircle2 size={16} />
+                          <div className="ota-status-text">
+                            <span className="ota-status-title">{t('otaDownloaded', lang)}</span>
+                            <span className="ota-status-subtitle">
+                              {lang === 'en' ? 'Restart application to apply update' : 'Перезапустите программу для завершения установки'} (v{updaterState.latestVersion})
                             </span>
-                          )}
+                          </div>
                         </div>
                         <button
                           type="button"
                           className="btn btn-primary btn-sm ota-action-btn"
-                          onClick={handleDownloadAppUpdate}
+                          onClick={handleInstallAppUpdate}
                         >
-                          <Download size={14} />
-                          <span>{t('otaDownloadBtn', lang)}</span>
+                          <RefreshCw size={14} />
+                          <span>{t('otaInstallBtn', lang)}</span>
                         </button>
                       </div>
+                    )}
 
-                      {updaterState.updateInfo?.releaseNotes && (
-                        <div className="ota-notes-container">
-                          <div className="ota-notes-header">
-                            <span>{t('otaReleaseNotes', lang)}</span>
+                    {updaterState.status === 'error' && (
+                      <div className="ota-status-banner error">
+                        <div className="ota-status-left">
+                          <AlertCircle size={15} />
+                          <div className="ota-status-text">
+                            <span className="ota-status-title">{t('otaError', lang)}</span>
+                            <span className="ota-status-subtitle">{updaterState.error}</span>
                           </div>
-                          <div className="ota-notes-box">
-                            {updaterState.updateInfo.releaseNotes}
-                          </div>
                         </div>
-                      )}
-                    </div>
-                  )}
-
-                  {updaterState.status === 'downloading' && updaterState.progress && (
-                    <div className="ota-progress-box">
-                      <div className="ota-progress-meta">
-                        <span className="ota-progress-label">
-                          <Download size={13} />
-                          {t('otaDownloading', lang)}
-                        </span>
-                        <span className="ota-progress-percent">{updaterState.progress.percent}%</span>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm ota-retry-btn"
+                          onClick={handleCheckAppUpdate}
+                        >
+                          <RefreshCw size={12} />
+                          <span>{lang === 'en' ? 'Retry' : 'Повторить'}</span>
+                        </button>
                       </div>
-                      <div className="ota-progress-track">
-                        <div
-                          className="ota-progress-fill"
-                          style={{ width: `${Math.max(4, Math.min(100, updaterState.progress.percent))}%` }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {updaterState.status === 'downloaded' && (
-                    <div className="ota-status-banner downloaded">
-                      <div className="ota-status-left">
-                        <CheckCircle2 size={16} />
-                        <div className="ota-status-text">
-                          <span className="ota-status-title">{t('otaDownloaded', lang)}</span>
-                          <span className="ota-status-subtitle">
-                            {lang === 'en' ? 'Restart application to apply update' : 'Перезапустите программу для завершения установки'} (v{updaterState.latestVersion})
-                          </span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm ota-action-btn"
-                        onClick={handleInstallAppUpdate}
-                      >
-                        <RefreshCw size={14} />
-                        <span>{t('otaInstallBtn', lang)}</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {updaterState.status === 'error' && (
-                    <div className="ota-status-banner error">
-                      <div className="ota-status-left">
-                        <AlertCircle size={15} />
-                        <div className="ota-status-text">
-                          <span className="ota-status-title">{t('otaError', lang)}</span>
-                          <span className="ota-status-subtitle">{updaterState.error}</span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm ota-retry-btn"
-                        onClick={handleCheckAppUpdate}
-                      >
-                        <RefreshCw size={12} />
-                        <span>{lang === 'en' ? 'Retry' : 'Повторить'}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Auto-check Toggle Footer */}
-                <div className="about-ota-footer">
-                  <div className="toggle-info">
-                    <span className="toggle-title">{t('otaAutoCheck', lang)}</span>
-                    <span className="toggle-desc">
-                      {lang === 'en' ? 'Automatically check for updates on startup' : 'Автоматически проверять наличие обновлений при запуске'}
-                    </span>
+                    )}
                   </div>
-                  <div
-                    className={`switch-toggle ${cfg.autoUpdate !== false ? 'active' : ''}`}
-                    onClick={() => set('autoUpdate', cfg.autoUpdate === false)}
-                  >
-                    <div className="switch-knob" />
-                  </div>
-                </div>
+                )}
+
+                <div className="about-card-divider" />
+
+                <ToggleSwitch
+                  title={t('otaAutoCheck', lang)}
+                  desc={lang === 'en' ? 'Automatically check for updates on startup' : 'Автоматически проверять наличие обновлений при запуске'}
+                  checked={cfg.autoUpdate !== false}
+                  onChange={(val) => set('autoUpdate', val)}
+                />
               </div>
 
-              {/* Maintenance & Dangerous Zone */}
-              <div className="about-maintenance-block">
-                <h4 className="maintenance-heading">
-                  {lang === 'en' ? 'Maintenance & Diagnostics' : 'Обслуживание и сброс'}
-                </h4>
+              {/* ── Maintenance Section ────────────────────────────────────── */}
+              <div className="about-card-block">
+                <div className="about-card-header">
+                  <div className="about-card-header-text">
+                    <span className="control-title">
+                      {lang === 'en' ? 'Maintenance & Reset' : 'Обслуживание и сброс'}
+                    </span>
+                    <span className="control-desc">
+                      {lang === 'en' ? 'Clean completed history or restore default settings' : 'Очистка завершённых задач или возврат стандартных настроек'}
+                    </span>
+                  </div>
+                </div>
                 <div className="maintenance-buttons-row">
                   <button
                     type="button"
@@ -1841,6 +1907,118 @@ export default function SettingsPage() {
           )}
         </div>
       </div>
+
+      {/* ── Modal Dialog: External System Browser Login ───────────── */}
+      {browserAuthModal && (
+        <div className="modal-overlay" onClick={() => setBrowserAuthModal(null)}>
+          <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="modal-title">
+                {lang === 'en' ? `Sign in — ${browserAuthModal.name}` : `Вход в ${browserAuthModal.name}`}
+              </h3>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setBrowserAuthModal(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p className="control-desc" style={{ margin: 0, lineHeight: 1.5 }}>
+                {lang === 'en'
+                  ? 'The login page was opened in your default browser. After signing in, bind your browser session or import a cookies.txt file.'
+                  : 'Страница входа открыта в основном браузере. После авторизации привяжите сессию браузера или импортируйте файл cookies.txt.'}
+              </p>
+
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ alignSelf: 'flex-start' }}
+                onClick={() => window.api.openAccountLogin?.(browserAuthModal.id)}
+              >
+                <ExternalLink size={13} />
+                <span>{lang === 'en' ? 'Open login page again' : 'Открыть страницу входа ещё раз'}</span>
+              </button>
+
+              <div className="settings-control-group" style={{ marginTop: 2 }}>
+                <span className="control-title">
+                  {lang === 'en' ? '1. Use cookies from your browser' : '1. Подхватить cookies из браузера'}
+                </span>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+                  <div style={{ flex: 1 }}>
+                    <CustomSelect
+                      value={selectedAuthBrowser}
+                      onChange={setSelectedAuthBrowser}
+                      options={BROWSER_OPTIONS.filter((b) => b.value)}
+                      icon={Globe}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={handleConnectBrowserSession}
+                  >
+                    <CheckCircle2 size={14} />
+                    <span>{lang === 'en' ? 'Connect' : 'Подключить'}</span>
+                  </button>
+                </div>
+                <span className="control-desc" style={{ marginTop: 4 }}>
+                  {lang === 'en'
+                    ? 'Works instantly with Firefox. On Windows, Chrome/Edge 127+ may block direct cookie reading — use cookies.txt below if needed.'
+                    : 'В Firefox работает сразу. На Windows в Chrome/Edge 127+ прямое чтение может блокироваться — в этом случае используйте cookies.txt ниже.'}
+                </span>
+              </div>
+
+              <div className="about-card-divider" />
+
+              <div className="settings-control-group">
+                <span className="control-title">
+                  {lang === 'en' ? '2. Or import cookies.txt (100% compatible)' : '2. Или импортируйте cookies.txt (работает всегда)'}
+                </span>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleImportAccountCookieFile}
+                  >
+                    <FileText size={13} />
+                    <span>{lang === 'en' ? 'Select cookies.txt file' : 'Выбрать файл cookies.txt'}</span>
+                  </button>
+                  {browserAuthModal.credentialFields?.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        const acc = browserAuthModal
+                        setBrowserAuthModal(null)
+                        openCredModal(acc)
+                      }}
+                    >
+                      <Key size={13} />
+                      <span>{lang === 'en' ? 'Paste cookie manually' : 'Вставить cookie текстом'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {browserAuthError && (
+                <div className="analyze-error" style={{ marginTop: 0 }}>{browserAuthError}</div>
+              )}
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setBrowserAuthModal(null)}
+                >
+                  {lang === 'en' ? 'Close' : 'Закрыть'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Modal Dialog: Credentials ─────────────────────────────── */}
       {credModal && (

@@ -25,7 +25,9 @@ import {
   ChevronDown,
   Search,
   Loader2,
-  Image
+  Image,
+  AlertTriangle,
+  FileX2
 } from 'lucide-react'
 import { detectPlatform, formatSpeed, formatSize, formatDuration } from '../utils/platformHelper'
 import useStore from '../store/useStore'
@@ -127,16 +129,22 @@ export default function DownloadCard({ task }) {
   const statusInfo = STATUS_CONFIG[task.status] || STATUS_CONFIG.pending
   const platform = detectPlatform(task.url, task.config?.platform)
 
-  // Quality badge text
+  // Quality badge text — uses actual configured/output container format instead of hardcoded MP4/MP3
+  const fileExt = task.filePath ? (task.filePath.split('.').pop() || '').toUpperCase() : ''
+  const validVideoExts = ['MP4', 'MKV', 'WEBM', 'MOV']
+  const validAudioExts = ['MP3', 'M4A', 'FLAC', 'OPUS', 'WAV', 'OGG']
+  const videoFmtLabel = (validVideoExts.includes(fileExt) ? fileExt : (task.config?.videoContainer || 'mp4').toUpperCase())
+  const audioFmtLabel = (validAudioExts.includes(fileExt) ? fileExt : (task.config?.audioFormat || 'mp3').toUpperCase())
+
   const qualityText = isGallery
     ? (task.config?.packArchive ? task.config.packArchive.toUpperCase() : 'GALLERY')
     : isAudioOnly
-      ? (lang === 'en' ? 'MP3 Audio' : 'MP3 Аудио')
+      ? `${audioFmtLabel} ${lang === 'en' ? 'Audio' : 'Аудио'}`
       : task.config?.quality === 'best'
-        ? (lang === 'en' ? 'MP4 Best' : 'MP4 Лучшее')
+        ? `${videoFmtLabel} ${lang === 'en' ? 'Best' : 'Лучшее'}`
         : task.config?.quality
-          ? `MP4 ${task.config.quality}p`
-          : (lang === 'en' ? 'MP4 Video' : 'MP4 Видео')
+          ? `${videoFmtLabel} ${task.config.quality}p`
+          : `${videoFmtLabel} ${lang === 'en' ? 'Video' : 'Видео'}`
 
   // Action handlers with error handling
   const handleOpenFile = async () => {
@@ -175,7 +183,14 @@ export default function DownloadCard({ task }) {
   }
 
   const handleRemove = () => {
-    window.api.removeDownload?.(task.id)
+    window.api.removeDownload?.(task.id, false)
+    removeTask(task.id)
+  }
+
+  const handleRemoveWithFile = () => {
+    const fileLabel = task.filePath ? task.filePath.split(/[\\/]/).pop() : (task.title || '')
+    if (!window.confirm(t('confirmDeleteWithFile', lang, { file: fileLabel }))) return
+    window.api.removeDownload?.(task.id, true)
     removeTask(task.id)
   }
 
@@ -228,7 +243,7 @@ export default function DownloadCard({ task }) {
                 </span>
               ) : isAudioOnly ? (
                 <span className="task-mini-pill audio">
-                  <Music size={10} /> MP3
+                  <Music size={10} /> {audioFmtLabel}
                 </span>
               ) : null}
             </div>
@@ -470,6 +485,24 @@ export default function DownloadCard({ task }) {
               >
                 <FolderOpen size={14} />
               </button>
+              {task.partial && (
+                <button
+                  className="btn-action primary"
+                  title={t('tipRetry', lang)}
+                  onClick={handleRetry}
+                >
+                  <RotateCcw size={14} />
+                </button>
+              )}
+              {task.filePath && !isPlaylist && !isGallery && (
+                <button
+                  className="btn-action danger-subtle"
+                  title={t('tipDeleteWithFile', lang)}
+                  onClick={handleRemoveWithFile}
+                >
+                  <FileX2 size={14} />
+                </button>
+              )}
             </>
           )}
 
@@ -539,14 +572,18 @@ export default function DownloadCard({ task }) {
         </div>
       </div>
 
-      {/* ── Error Notification & Log Drawer ─────────────────────────── */}
-      {task.status === 'error' && (
+      {/* ── Error / Partial Warning Notification & Log Drawer ───────── */}
+      {(task.status === 'error' || task.partial) && (
         <div className="task-error-container" style={{ marginTop: 8, width: '100%' }}>
-          <div className="task-error-box" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div className={`task-error-box ${task.partial ? 'is-partial' : ''}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0 }}>
-              <AlertCircle size={14} className="error-box-icon" style={{ flexShrink: 0 }} />
+              {task.partial ? (
+                <AlertTriangle size={14} className="partial-box-icon" style={{ flexShrink: 0 }} />
+              ) : (
+                <AlertCircle size={14} className="error-box-icon" style={{ flexShrink: 0 }} />
+              )}
               <span className="error-box-text" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {task.errorMessage || t('statusError', lang)}
+                {task.errorMessage || (task.partial ? t('partialGalleryHint', lang) : t('statusError', lang))}
               </span>
             </div>
             {task.errorLog && task.errorLog.length > 0 && (
