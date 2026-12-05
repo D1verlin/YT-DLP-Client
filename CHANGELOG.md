@@ -1,5 +1,12 @@
 # 📋 История изменений (Changelog)
 
+## [1.1.4] — 2026-12-05
+
+### 🐛 Исправления и улучшения (Bug Fixes & Improvements)
+- **Исправлен приоритет cookies между аккаунтами сервисов и глобальными настройками**:
+  - В `analyzeWithYtDlp` и `TaskQueue` аккаунты конкретных сервисов из **«Настройки → Аккаунты»** (`X/Twitter`, `Reddit`, `Instagram`, `Patreon`, `Pixiv`, `FANBOX`, `Kemono`) теперь имеют приоритет над глобальными `cookiesFromBrowser` и `cookiesFilePath`.
+  - Ранее при заданном глобальном файле `cookies.txt` (например, для YouTube) cookies подключённых аккаунтов полностью игнорировались.
+
 ## [1.1.3] — 2026-12-05
 
 ### 🐛 Исправления и улучшения (Bug Fixes & Improvements)

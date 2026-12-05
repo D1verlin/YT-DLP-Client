@@ -955,14 +955,9 @@ class TaskQueue {
     // Multi-fragment concurrent download acceleration
     args.push('--concurrent-fragments', '4')
 
-    // Cookies
-    if (settings.cookiesFromBrowser && settings.cookiesFromBrowser.trim()) {
-      args.push('--cookies-from-browser', settings.cookiesFromBrowser.trim())
-    } else if (settings.cookiesFilePath && settings.cookiesFilePath.trim()) {
-      if (existsSync(settings.cookiesFilePath.trim())) {
-        args.push('--cookies', settings.cookiesFilePath.trim())
-      }
-    } else if (this.accountManager) {
+    // Cookies: 1) Per-service account (AccountManager) -> 2) Global browser cookies -> 3) Global cookies.txt
+    let cookiesApplied = false
+    if (this.accountManager) {
       const u = (task.url || '').toLowerCase()
       let serviceId = null
       if (u.includes('reddit.com')) serviceId = 'reddit'
@@ -970,14 +965,28 @@ class TaskQueue {
       else if (u.includes('instagram.com')) serviceId = 'instagram'
       else if (u.includes('patreon.com')) serviceId = 'patreon'
       else if (u.includes('pixiv.net')) serviceId = 'pixiv'
+      else if (u.includes('fanbox.cc')) serviceId = 'fanbox'
+      else if (u.includes('kemono.su') || u.includes('coomer.su')) serviceId = 'kemono'
 
       if (serviceId) {
         const browserSrc = this.accountManager.getBrowserSource?.(serviceId)
         const cPath = this.accountManager.getCookiesPath(serviceId)
         if (browserSrc) {
           args.push('--cookies-from-browser', browserSrc)
+          cookiesApplied = true
         } else if (cPath && existsSync(cPath)) {
           args.push('--cookies', cPath)
+          cookiesApplied = true
+        }
+      }
+    }
+
+    if (!cookiesApplied) {
+      if (settings.cookiesFromBrowser && settings.cookiesFromBrowser.trim()) {
+        args.push('--cookies-from-browser', settings.cookiesFromBrowser.trim())
+      } else if (settings.cookiesFilePath && settings.cookiesFilePath.trim()) {
+        if (existsSync(settings.cookiesFilePath.trim())) {
+          args.push('--cookies', settings.cookiesFilePath.trim())
         }
       }
     }

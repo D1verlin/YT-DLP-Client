@@ -662,13 +662,10 @@ async function analyzeWithYtDlp(url, binaryManager, store, pluginManager, accoun
   const isTwitterUrl = u.includes('twitter.com') || u.includes('x.com')
 
   const args = ['--dump-single-json', '--no-warnings', '--flat-playlist']
-  if (settings.cookiesFromBrowser && settings.cookiesFromBrowser.trim()) {
-    args.push('--cookies-from-browser', settings.cookiesFromBrowser.trim())
-  } else if (settings.cookiesFilePath && settings.cookiesFilePath.trim()) {
-    if (existsSync(settings.cookiesFilePath.trim())) {
-      args.push('--cookies', settings.cookiesFilePath.trim())
-    }
-  } else if (accountManager) {
+
+  // Cookie priority: 1) Per-service account (AccountManager) -> 2) Global browser cookies -> 3) Global cookies.txt
+  let cookiesApplied = false
+  if (accountManager) {
     let serviceId = null
     if (u.includes('reddit.com')) serviceId = 'reddit'
     else if (isTwitterUrl) serviceId = 'twitter'
@@ -682,13 +679,25 @@ async function analyzeWithYtDlp(url, binaryManager, store, pluginManager, accoun
       const browserSrc = accountManager.getBrowserSource?.(serviceId)
       if (browserSrc) {
         args.push('--cookies-from-browser', browserSrc)
+        cookiesApplied = true
       } else {
         const cPath = accountManager.ensureServiceCookies
           ? await accountManager.ensureServiceCookies(serviceId)
           : accountManager.getCookiesPath(serviceId)
         if (cPath && existsSync(cPath)) {
           args.push('--cookies', cPath)
+          cookiesApplied = true
         }
+      }
+    }
+  }
+
+  if (!cookiesApplied) {
+    if (settings.cookiesFromBrowser && settings.cookiesFromBrowser.trim()) {
+      args.push('--cookies-from-browser', settings.cookiesFromBrowser.trim())
+    } else if (settings.cookiesFilePath && settings.cookiesFilePath.trim()) {
+      if (existsSync(settings.cookiesFilePath.trim())) {
+        args.push('--cookies', settings.cookiesFilePath.trim())
       }
     }
   }
