@@ -114,6 +114,10 @@ export function detectEngine(url = '', preferredEngine = 'auto') {
   // 3. Social networks with mixed media: inspect path
   for (const domain of SOCIAL_MIXED_DOMAINS) {
     if (cleanUrl.includes(domain)) {
+      // Explicit video indicator (e.g. x.com/.../status/.../video/1)
+      if (cleanUrl.includes('/video/')) {
+        return 'cascade-ytdlp-first'
+      }
       // Photo indicators
       if (cleanUrl.includes('/photo/') || cleanUrl.includes('/media') || cleanUrl.includes('/status/') || cleanUrl.includes('/p/')) {
         return 'cascade-gallery-first'

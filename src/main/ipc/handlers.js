@@ -251,6 +251,10 @@ function registerIpcHandlers(
     if (resolvedOptions.url) {
       const { url } = await resolveShareUrl(resolvedOptions.url, lang)
       resolvedOptions.url = url
+      const lowerUrl = url.toLowerCase()
+      if (accountManager?.ensureServiceCookies && (lowerUrl.includes('x.com') || lowerUrl.includes('twitter.com'))) {
+        await accountManager.ensureServiceCookies('twitter')
+      }
     }
     const task = taskQueue.addTask(resolvedOptions)
     return { success: true, task }
@@ -651,30 +655,45 @@ function registerIpcHandlers(
   })
 }
 
-function analyzeWithYtDlp(url, binaryManager, store, pluginManager, accountManager) {
-  return new Promise((resolveResult) => {
-    const ytDlpPath = binaryManager.getYtDlpPath()
-    const settings = store.getSettings()
+async function analyzeWithYtDlp(url, binaryManager, store, pluginManager, accountManager) {
+  const ytDlpPath = binaryManager.getYtDlpPath()
+  const settings = store.getSettings()
+  const u = url.toLowerCase()
+  const isTwitterUrl = u.includes('twitter.com') || u.includes('x.com')
 
-    const args = ['--dump-single-json', '--no-warnings', '--flat-playlist']
-    if (settings.cookiesFromBrowser && settings.cookiesFromBrowser.trim()) {
-      args.push('--cookies-from-browser', settings.cookiesFromBrowser.trim())
-    } else if (settings.cookiesFilePath && settings.cookiesFilePath.trim()) {
-      if (existsSync(settings.cookiesFilePath.trim())) {
-        args.push('--cookies', settings.cookiesFilePath.trim())
-      }
-    } else if (accountManager) {
-      const u = url.toLowerCase()
-      let cPath = null
-      if (u.includes('reddit.com')) cPath = accountManager.getCookiesPath('reddit')
-      else if (u.includes('twitter.com') || u.includes('x.com')) cPath = accountManager.getCookiesPath('twitter')
-      else if (u.includes('instagram.com')) cPath = accountManager.getCookiesPath('instagram')
-      else if (u.includes('patreon.com')) cPath = accountManager.getCookiesPath('patreon')
+  const args = ['--dump-single-json', '--no-warnings', '--flat-playlist']
+  if (settings.cookiesFromBrowser && settings.cookiesFromBrowser.trim()) {
+    args.push('--cookies-from-browser', settings.cookiesFromBrowser.trim())
+  } else if (settings.cookiesFilePath && settings.cookiesFilePath.trim()) {
+    if (existsSync(settings.cookiesFilePath.trim())) {
+      args.push('--cookies', settings.cookiesFilePath.trim())
+    }
+  } else if (accountManager) {
+    let serviceId = null
+    if (u.includes('reddit.com')) serviceId = 'reddit'
+    else if (isTwitterUrl) serviceId = 'twitter'
+    else if (u.includes('instagram.com')) serviceId = 'instagram'
+    else if (u.includes('patreon.com')) serviceId = 'patreon'
+    else if (u.includes('pixiv.net')) serviceId = 'pixiv'
+    else if (u.includes('fanbox.cc')) serviceId = 'fanbox'
+    else if (u.includes('kemono.su') || u.includes('coomer.su')) serviceId = 'kemono'
 
-      if (cPath && existsSync(cPath)) {
-        args.push('--cookies', cPath)
+    if (serviceId) {
+      const browserSrc = accountManager.getBrowserSource?.(serviceId)
+      if (browserSrc) {
+        args.push('--cookies-from-browser', browserSrc)
+      } else {
+        const cPath = accountManager.ensureServiceCookies
+          ? await accountManager.ensureServiceCookies(serviceId)
+          : accountManager.getCookiesPath(serviceId)
+        if (cPath && existsSync(cPath)) {
+          args.push('--cookies', cPath)
+        }
       }
     }
+  }
+
+  return new Promise((resolveResult) => {
 
     if (pluginManager) {
       try {
@@ -727,10 +746,14 @@ function analyzeWithYtDlp(url, binaryManager, store, pluginManager, accountManag
             cleanErr.includes('Account authentication is required') ||
             cleanErr.includes('Sign in to confirm you’re not a bot') ||
             cleanErr.includes('Private video') ||
-            cleanErr.includes('Sign in to view')
+            cleanErr.includes('Sign in to view') ||
+            cleanErr.includes('NSFW tweet requires authentication')
           ) {
+            const svcName = isTwitterUrl ? 'X (Twitter)' : u.includes('reddit.com') ? 'Reddit' : 'аккаунт'
+            cleanErr = `Требуется авторизация (контент 18+ / NSFW или закрытый доступ). Подключите ${svcName} во вкладке «Настройки → Аккаунты» (через браузер, cookies.txt или auth_token + ct0).`
+          } else if (cleanErr.includes('No video could be found in this tweet')) {
             cleanErr =
-              'Требуется авторизация в аккаунте (контент 18+ / NSFW заблокирован без входа). Войдите в Reddit во вкладке «Настройки -> Аккаунты и Вход» или выберите браузер во вкладке «Настройки -> Cookies».'
+              'X (Twitter) не вернул видео для этого твита (No video could be found in this tweet). Возможные причины: 1) Для NSFW/18+ твитов yt-dlp нужны оба cookie — auth_token и ct0 (обновите сессию X в «Настройки → Аккаунты» или импортируйте cookies.txt); 2) В твите изображение/GIF — переключите режим на «Авто» или «gallery-dl»; 3) Устарел yt-dlp (обновите в Настройках).'
           } else if (cleanErr.includes('The page needs to be reloaded')) {
             cleanErr =
               'YouTube требует перезагрузки страницы или антибот-проверку (The page needs to be reloaded). Это происходит при устаревших Cookies или отсутствии JS-рантайма. Попробуйте обновить файл cookies, отключить cookies в Настройках или добавить «--js-runtimes node» в Дополнительные аргументы.'

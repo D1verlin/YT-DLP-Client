@@ -32,7 +32,8 @@ export const SUPPORTED_SERVICES = {
     loginUrl: 'https://x.com/i/flow/login',
     authTypes: ['browser', 'credentials'],
     credentialFields: [
-      { key: 'cookie', label: 'Cookie auth_token (или весь Netscape cookie)', type: 'textarea', placeholder: 'Вставьте auth_token или файл cookies' },
+      { key: 'cookie', label: 'Cookie auth_token (или auth_token=...; ct0=... / cookies.txt)', type: 'textarea', placeholder: 'Вставьте auth_token, строку cookies (auth_token=...; ct0=...) или текст файла cookies.txt' },
+      { key: 'ct0', label: 'Cookie ct0 (CSRF-токен X — нужен для yt-dlp, опционально)', type: 'text', placeholder: 'Значение cookie ct0 из DevTools (x.com)' },
       { key: 'username', label: 'Имя пользователя (опционально)', type: 'text' }
     ],
     targetCookies: ['auth_token', 'ct0']
@@ -321,8 +322,9 @@ export class AccountManager {
     return all[serviceId] || null
   }
 
-  saveCredentials(serviceId, creds) {
+  async saveCredentials(serviceId, creds) {
     if (!serviceId) return { success: false, error: 'No serviceId' }
+    this._ensureDirs()
     const def = SUPPORTED_SERVICES[serviceId] || {}
     const all = this._readCredentials()
     all[serviceId] = { ...creds }
@@ -331,49 +333,58 @@ export class AccountManager {
     // If cookie string or file content is provided, format and write Netscape cookie file
     if (creds.cookie && creds.cookie.trim()) {
       const raw = creds.cookie.trim()
+      const domain = def.domain || `.${serviceId}.com`
+      const domains = [domain, ...(def.fallbackDomains || [])]
+      const targetCookieName = (def.targetCookies && def.targetCookies[0]) || 'session'
+      const exp = Math.floor(Date.now() / 1000) + 31536000
       let netscapeText = ''
 
       if (raw.startsWith('# Netscape') || raw.includes('\tTRUE\t') || raw.includes('\tFALSE\t')) {
         netscapeText = raw + (raw.endsWith('\n') ? '' : '\n')
       } else {
-        const domain = def.domain || `.${serviceId}.com`
-        const targetCookieName = (def.targetCookies && def.targetCookies[0]) || 'session'
-        let token = raw
+        const cleaned = raw.replace(/^cookie:\s*/i, '').trim()
+        const lines = [
+          '# Netscape HTTP Cookie File',
+          '# https://curl.se/docs/http-cookies.html',
+          ''
+        ]
 
-        if (token.includes('=')) {
-          const matchTarget = token.match(new RegExp(`${targetCookieName}=([^;\\s]+)`, 'i'))
-          if (matchTarget) {
-            token = matchTarget[1]
-          } else {
-            const parts = token.split(';').map((p) => p.trim())
-            const lines = [
-              '# Netscape HTTP Cookie File',
-              '# https://curl.se/docs/http-cookies.html',
-              ''
-            ]
-            const exp = Math.floor(Date.now() / 1000) + 31536000
-            for (const part of parts) {
-              const eq = part.indexOf('=')
-              if (eq > 0) {
-                const k = part.slice(0, eq).trim()
-                const v = part.slice(eq + 1).trim()
-                lines.push(`${domain}\tTRUE\t/\tTRUE\t${exp}\t${k}\t${v}`)
+        if (cleaned.includes('=')) {
+          // Parse ALL key=value pairs (never drop ct0 or sibling cookies)
+          const parts = cleaned.split(/[;\r\n]+/).map((p) => p.trim()).filter(Boolean)
+          for (const part of parts) {
+            const eq = part.indexOf('=')
+            if (eq > 0) {
+              const k = part.slice(0, eq).trim()
+              const v = part.slice(eq + 1).trim()
+              if (k && v) {
+                for (const d of domains) {
+                  lines.push(`${d}\tTRUE\t/\tTRUE\t${exp}\t${k}\t${v}`)
+                }
               }
             }
-            netscapeText = lines.join('\n') + '\n'
+          }
+        } else {
+          // Single raw token value
+          for (const d of domains) {
+            lines.push(`${d}\tTRUE\t/\tTRUE\t${exp}\t${targetCookieName}\t${cleaned}`)
           }
         }
+        netscapeText = lines.join('\n') + '\n'
+      }
 
-        if (!netscapeText) {
-          const exp = Math.floor(Date.now() / 1000) + 31536000
-          netscapeText = [
-            '# Netscape HTTP Cookie File',
-            '# https://curl.se/docs/http-cookies.html',
-            '',
-            `${domain}\tTRUE\t/\tTRUE\t${exp}\t${targetCookieName}\t${token}`,
-            `www${domain}\tFALSE\t/\tTRUE\t${exp}\t${targetCookieName}\t${token}`
-          ].join('\n') + '\n'
+      // Append optional explicit ct0 field for X/Twitter
+      if (serviceId === 'twitter' && creds.ct0 && creds.ct0.trim()) {
+        const ct0Val = creds.ct0.trim().replace(/^ct0=/i, '')
+        if (ct0Val && !/\tct0\t/.test(netscapeText)) {
+          for (const d of domains) {
+            netscapeText += `${d}\tTRUE\t/\tTRUE\t${exp}\tct0\t${ct0Val}\n`
+          }
         }
+      }
+
+      if (serviceId === 'twitter') {
+        netscapeText = await this._upgradeTwitterNetscapeCookies(netscapeText)
       }
 
       const cFile = join(this.cookiesDir, `${serviceId}.txt`)
@@ -391,6 +402,119 @@ export class AccountManager {
     this._writeStatus(statuses)
 
     return { success: true }
+  }
+
+  async ensureServiceCookies(serviceId) {
+    const cPath = this.getCookiesPath(serviceId)
+    if (!cPath || serviceId !== 'twitter') return cPath
+    try {
+      const original = readFileSync(cPath, 'utf-8')
+      const upgraded = await this._upgradeTwitterNetscapeCookies(original)
+      if (upgraded && upgraded !== original) {
+        writeFileSync(cPath, upgraded, 'utf-8')
+      }
+    } catch {
+      // non-fatal
+    }
+    return cPath
+  }
+
+  async _upgradeTwitterNetscapeCookies(netscapeText) {
+    if (!netscapeText || !netscapeText.trim()) return netscapeText
+    const lines = netscapeText.split(/\r?\n/)
+    const existingKeys = new Set()
+    const parsedEntries = []
+    let authToken = null
+    let hasCt0 = false
+
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#')) continue
+      const cols = trimmed.split('\t')
+      if (cols.length >= 7) {
+        const [dom, flag, path, secure, exp, name, ...valParts] = cols
+        const val = valParts.join('\t')
+        existingKeys.add(`${dom.toLowerCase()}:${path}:${name}`)
+        parsedEntries.push({ dom, flag, path, secure, exp, name, val })
+        if (name === 'auth_token' && val) authToken = val
+        if (name === 'ct0' && val) hasCt0 = true
+      }
+    }
+
+    const extraLines = []
+    const expDefault = String(Math.floor(Date.now() / 1000) + 31536000)
+
+    // 1. If auth_token exists but ct0 is missing, try to bootstrap ct0 from x.com
+    if (authToken && !hasCt0) {
+      const fetchedCt0 = await this._fetchTwitterCt0(authToken)
+      if (fetchedCt0) {
+        hasCt0 = true
+        for (const d of ['.x.com', '.twitter.com']) {
+          const key = `${d}:/:ct0`
+          if (!existingKeys.has(key)) {
+            existingKeys.add(key)
+            extraLines.push(`${d}\tTRUE\t/\tTRUE\t${expDefault}\tct0\t${fetchedCt0}`)
+          }
+        }
+      }
+    }
+
+    // 2. Mirror .x.com <-> .twitter.com cookies so both yt-dlp and gallery-dl find them
+    for (const e of parsedEntries) {
+      const lower = e.dom.toLowerCase()
+      let mirrorDom = null
+      if (lower === '.x.com' || lower === 'x.com') mirrorDom = '.twitter.com'
+      else if (lower === '.twitter.com' || lower === 'twitter.com') mirrorDom = '.x.com'
+
+      if (mirrorDom) {
+        const key = `${mirrorDom}:${e.path}:${e.name}`
+        if (!existingKeys.has(key)) {
+          existingKeys.add(key)
+          extraLines.push(`${mirrorDom}\tTRUE\t${e.path}\t${e.secure}\t${e.exp}\t${e.name}\t${e.val}`)
+        }
+      }
+    }
+
+    if (extraLines.length === 0) return netscapeText
+    const base = netscapeText.endsWith('\n') ? netscapeText : netscapeText + '\n'
+    return base + extraLines.join('\n') + '\n'
+  }
+
+  _fetchTwitterCt0(authToken) {
+    return new Promise((resolve) => {
+      if (!authToken) return resolve(null)
+      try {
+        const req = https.get(
+          'https://x.com/home',
+          {
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+              Cookie: `auth_token=${authToken}`
+            },
+            timeout: 4500
+          },
+          (res) => {
+            const setCookies = res.headers['set-cookie'] || []
+            res.resume()
+            for (const sc of setCookies) {
+              const m = sc.match(/(?:^|;\s*)ct0=([^;\s]+)/i)
+              if (m && m[1]) {
+                return resolve(m[1])
+              }
+            }
+            resolve(null)
+          }
+        )
+        req.on('error', () => resolve(null))
+        req.on('timeout', () => {
+          req.destroy()
+          resolve(null)
+        })
+      } catch {
+        resolve(null)
+      }
+    })
   }
 
   logout(serviceId) {
@@ -455,16 +579,19 @@ export class AccountManager {
     return { success: true, browser: cleanBrowser }
   }
 
-  importCookieFile(serviceId, filePath) {
+  async importCookieFile(serviceId, filePath) {
     if (!serviceId || !filePath || !existsSync(filePath)) {
       return { success: false, error: 'Cookie file not found' }
     }
     try {
-      const content = readFileSync(filePath, 'utf-8')
+      let content = readFileSync(filePath, 'utf-8')
       if (!content || !content.trim()) {
         return { success: false, error: 'Cookie file is empty' }
       }
       this._ensureDirs()
+      if (serviceId === 'twitter') {
+        content = await this._upgradeTwitterNetscapeCookies(content)
+      }
       const destFile = join(this.cookiesDir, `${serviceId}.txt`)
       writeFileSync(destFile, content, 'utf-8')
 
